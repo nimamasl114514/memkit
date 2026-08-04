@@ -43,8 +43,8 @@ proc scanBytes*(mb: MemBlock, pattern: openArray[byte], config: ScanConfig = def
 # 通配符模式
 type
   PatternByte* = object
-    value: byte
-    isWildcard: bool
+    value*: byte
+    isWildcard*: bool
 
 proc parsePattern*(patternStr: string): seq[PatternByte] =
   let cleaned = patternStr.replace(" ", "").replace("\t", "")

@@ -1,6 +1,5 @@
 # region.nim - 内存区域查询
 import std/strformat
-import std/strutils
 import memkit/common
 
 type

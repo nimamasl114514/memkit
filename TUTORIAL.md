@@ -17,6 +17,11 @@
 11. [手动分配与释放](#11-手动分配与释放)
 12. [模板速查](#12-模板速查)
 13. [完整示例](#13-完整示例)
+14. [指针链 (PointerChain)](#14-指针链-pointerchain)
+15. [内存流 (MemStream)](#15-内存流-memstream)
+16. [内存快照 (Snapshot)](#16-内存快照-snapshot)
+17. [模块枚举 (Module)](#17-模块枚举-module)
+18. [内联钩子 (Hook)](#18-内联钩子-hook)
 
 ---
 
@@ -501,6 +506,134 @@ withMem(256, true, mem):
 
   # 十六进制转储
   echo hexDump(mem, 32)
+```
+
+---
+
+## v3.0 新功能
+
+### 14. 指针链 (PointerChain)
+
+多级指针解析，游戏黑客的经典技术：
+
+```nim
+import memkit
+
+# 假设游戏数据结构: base -> [0x10] -> [0x24] -> [0x08] -> 血量
+let hp = chain(baseAddr, [0x10, 0x24, 0x08])
+echo "血量地址: ", hp.resolve()
+echo "当前血量: ", hp.read(int32)
+hp.write(999'i32)  # 修改血量
+
+# 检查指针链是否有效
+if hp.valid():
+  echo "链有效"
+
+# 自动发现指针链
+let found = findChain(baseAddr, 0x1000, targetAddr, maxDepth=4)
+if found.isSome():
+  echo "发现链: ", found.get()
+```
+
+### 15. 内存流 (MemStream)
+
+游标式顺序读写，适合解析二进制结构：
+
+```nim
+withMem(128, true, mem):
+  var s = memStream(mem)
+
+  # 顺序写入
+  s.writeInt32(42)
+  s.writeFloat64(3.14)
+  s.writeCString("Hello")
+  s.writeBool(true)
+
+  # 回到开头读取
+  s.seek(0)
+  echo s.readInt32()    # 42
+  echo s.readFloat64()  # 3.14
+  echo s.readCString()  # Hello
+  echo s.readBool()     # true
+
+  # 游标操作
+  echo s.pos(), "/", s.len()
+  echo "剩余: ", s.remaining(), " 字节"
+```
+
+### 16. 内存快照 (Snapshot)
+
+拍摄快照，比较差异——"未知初始值"搜索法：
+
+```nim
+withMem(64, true, mem):
+  for i in 0..<64: mem[i] = byte(i)
+
+  # 拍摄快照
+  let snap = snapshot(mem)
+
+  # 修改几个字节
+  mem[10] = 0xFF
+  mem[11] = 0xEE
+  mem[30] = 0xAA
+
+  # 比较差异
+  let diffs = snap.diff(mem)
+  echo "变化数量: ", diffs.len
+  for d in diffs:
+    echo d  # Diff(off=0x0A, 0x0A -> 0xFF)
+
+  # 按区域比较 (合并连续变化)
+  let regions = snap.diffRegions(mem)
+  echo "变化区域: ", regions.len
+
+  # 按对齐过滤 (只看4字节对齐的变化)
+  let aligned = snap.diffFiltered(mem, alignment=4)
+
+  # 在快照中搜索
+  let offsets = snap.findInSnapshot([byte(0x0A), byte(0x0B)])
+```
+
+### 17. 模块枚举 (Module)
+
+列出和查找已加载的 DLL/SO：
+
+```nim
+# 列出当前进程所有模块
+let mods = listModules()
+for m in mods:
+  echo m.name, " base=0x", cast[uint](m.base).toHex(16), " size=", m.size
+
+# 按名称查找
+let ntdll = findModule("ntdll.dll")
+echo "ntdll 基址: 0x", cast[uint](ntdll.base).toHex(16)
+
+# 查找包含某地址的模块
+let m = findModuleAt(someAddr)
+echo "地址所在模块: ", m.name
+```
+
+### 18. 内联钩子 (Hook)
+
+劫持函数调用，在入口写入跳转指令：
+
+```nim
+# 目标函数和替换函数
+proc targetFunc(x: int32): int32 = x + 1
+proc hookFunc(x: int32): int32 = x * 10
+
+# 创建并启用钩子
+var h = newHook(targetFunc, hookFunc)
+h.enable()
+echo targetFunc(5)  # 50 (被劫持)
+
+h.disable()
+echo targetFunc(5)  # 6 (恢复)
+
+# RAII 方式
+withHook(targetFunc, hookFunc):
+  echo targetFunc(5)  # 50
+# 离开作用域自动恢复
 ```
 
 ---

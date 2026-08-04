@@ -17,26 +17,25 @@ type
   Endianness* = enum
     LittleEndian, BigEndian
 
-# MemBlock - 自动管理的内存块 (object 类型, =destroy 自动释放)
+# MemBlock - 自动管理的内存块
 type
   MemBlock* = object
     data*: pointer
     size*: int
 
-# 析构钩子: 离开作用域自动释放
+# 析构器: 离开作用域自动释放
 proc `=destroy`*(mb: var MemBlock) =
   if mb.data != nil:
     dealloc(mb.data)
     mb.data = nil
     mb.size = 0
-  # deprecation warning for var T is expected in Nim 2.0, still functional
 
-# 移动钩子: 移动后源对象置空
+# 移动语义: 移动后源对象置空
 proc `=wasMoved`*(mb: var MemBlock) =
   mb.data = nil
   mb.size = 0
 
-# 拷贝钩子: 深拷贝, 避免双重释放
+# 拷贝语义: 深拷贝, 避免双重释放
 proc `=copy`*(dst: var MemBlock, src: MemBlock) =
   if dst.data == src.data: return
   if dst.data != nil:

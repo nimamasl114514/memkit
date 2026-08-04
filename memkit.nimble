@@ -1,6 +1,6 @@
 # Package
 
-version       = "2.0.0"
+version       = "3.0.0"
 author        = "memkit contributors"
 description   = "A simple and easy-to-use memory manipulation library for Nim"
 license       = "MIT"

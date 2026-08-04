@@ -2,3 +2,11 @@
 *.obj
 *.pdb
 nimcache/
+nc/
+nc2/
+nimble.develop
+nimble.paths
+nimbledeps
+
+# Internal development docs (spec-driven-development artifacts)
+specs/

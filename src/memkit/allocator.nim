@@ -51,7 +51,7 @@ proc allocString*(s: string): pointer =
 
 # ---- MemBlock ----
 
-# 创建 MemBlock (object 类型, =destroy 自动释放)
+# 创建 MemBlock
 proc newMemBlock*(size: int, zeroed: bool = false): MemBlock =
   result.size = size
   if zeroed:
@@ -74,7 +74,6 @@ proc `[]=`*(mb: var MemBlock, index: int, value: byte) {.inline.} =
 
 proc len*(mb: MemBlock): int {.inline.} = mb.size
 
-# 转为 seq
 proc toSeq*(mb: MemBlock): seq[byte] =
   if mb.data == nil: return @[]
   result = newSeq[byte](mb.size)

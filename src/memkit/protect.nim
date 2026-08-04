@@ -1,6 +1,5 @@
 # protect.nim - 内存保护 (跨平台)
 import std/strformat
-import std/strutils
 import memkit/common
 
 type
@@ -117,7 +116,7 @@ proc toFlags*(mp: MemoryProtection): string =
   of mpExecuteRead: "R-X"
   of mpExecuteReadWrite: "RWX"
 
-# ---- withProtection 模板: 真正的 RAII ----
+# ---- withProtection 模板: RAII 自动恢复 ----
 # 用法:
 #   withProtection(addr, size, mpExecuteReadWrite):
 #     # 此区域内内存为可执行+读写

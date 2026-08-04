@@ -2,6 +2,7 @@
 import std/strformat
 import std/strutils
 import memkit/common
+import memkit/scanner
 
 when defined(windows):
   const
@@ -184,13 +185,17 @@ when defined(windows):
       if mbi.regionSize == 0: break
 
   # 在外部进程中搜索值
-  proc scanRemoteValue*[T](p: Process, value: T, maxResults: int = 100): seq[pointer] =
+  proc scanRemoteValue*[T](p: Process, value: T, maxResults: int = 100,
+                           alignment: int = 0): seq[pointer] =
+    ## 在外部进程中搜索类型值
+    ## alignment: 搜索步长, 0 = 按 sizeof(T) 对齐 (默认)
     let regions = queryRemoteRegions(p)
     let valueBytes = cast[ptr UncheckedArray[byte]](value.unsafeAddr)
     var pattern: seq[byte] = @[]
     for i in 0 ..< sizeof(T):
       pattern.add(valueBytes[i])
     let maxScan = if maxResults > 0: maxResults else: high(int)
+    let align = if alignment > 0: alignment else: sizeof(T)
     for region in regions:
       if result.len >= maxScan: break
       try:
@@ -206,7 +211,7 @@ when defined(windows):
           if matched:
             result.add(cast[pointer](cast[uint](region.base) + uint(i)))
             if result.len >= maxScan: break
-          i += 4  # 4 字节对齐
+          i += align
       except MemAccessError:
         continue
 
@@ -221,6 +226,83 @@ when defined(windows):
       if (i + 1) mod 8 == 0 and (i + 1) mod 16 != 0:
         result.add(' ')
     result.add('\n')
+
+  # ── 远程泛型读写 ──────────────────────────────────────────
+
+  proc readRemoteOf*[T](p: Process, address: pointer, offset: int = 0): T =
+    ## 泛型读取远程进程内存
+    let data = readRemote(p, address, sizeof(T), offset)
+    copyMem(result.addr, data[0].addr, sizeof(T))
+
+  proc writeRemoteOf*[T](p: Process, address: pointer, value: T, offset: int = 0) =
+    ## 泛型写入远程进程内存
+    var v = value
+    var bw: int = 0
+    let ap = cast[pointer](cast[uint](address) + uint(offset))
+    if writeProcessMemory(p.handle, ap, addr v, sizeof(T), addr bw) == 0:
+      raise newException(MemAccessError, fmt"write failed: 0x{cast[uint](ap):X}")
+
+  # 便捷远程读取
+  proc readRemoteFloat32*(p: Process, a: pointer, off = 0): float32 {.inline.} = readRemoteOf[float32](p, a, off)
+  proc readRemoteFloat64*(p: Process, a: pointer, off = 0): float64 {.inline.} = readRemoteOf[float64](p, a, off)
+  proc readRemoteUint64*(p: Process, a: pointer, off = 0): uint64 {.inline.} = readRemoteOf[uint64](p, a, off)
+  proc readRemoteInt8*(p: Process, a: pointer, off = 0): int8 {.inline.} = readRemoteOf[int8](p, a, off)
+  proc readRemoteInt16*(p: Process, a: pointer, off = 0): int16 {.inline.} = readRemoteOf[int16](p, a, off)
+
+  # 便捷远程写入
+  proc writeRemoteInt8*(p: Process, a: pointer, v: int8, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
+  proc writeRemoteInt16*(p: Process, a: pointer, v: int16, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
+  proc writeRemoteUint32*(p: Process, a: pointer, v: uint32, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
+  proc writeRemoteUint64*(p: Process, a: pointer, v: uint64, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
+  proc writeRemoteFloat32*(p: Process, a: pointer, v: float32, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
+  proc writeRemoteFloat64*(p: Process, a: pointer, v: float64, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
+
+  # ── 远程模式搜索 ──────────────────────────────────────────
+
+  proc scanRemoteBytes*(p: Process, pattern: openArray[byte], maxResults = 100): seq[pointer] =
+    ## 在远程进程中搜索字节模式
+    if pattern.len == 0: return
+    let maxScan = if maxResults > 0: maxResults else: high(int)
+    for region in queryRemoteRegions(p):
+      if result.len >= maxScan: break
+      try:
+        let data = readRemote(p, region.base, region.size)
+        let endIdx = data.len - pattern.len
+        var i = 0
+        while i <= endIdx:
+          var matched = true
+          for j in 0 ..< pattern.len:
+            if data[i + j] != pattern[j]:
+              matched = false; break
+          if matched:
+            result.add(cast[pointer](cast[uint](region.base) + uint(i)))
+            if result.len >= maxScan: break
+          inc i
+      except MemAccessError:
+        continue
+
+  proc scanRemotePattern*(p: Process, patternStr: string, maxResults = 100): seq[pointer] =
+    ## 在远程进程中搜索通配符模式 ("AA BB ?? CC")
+    let pbs = parsePattern(patternStr)
+    if pbs.len == 0: return
+    let maxScan = if maxResults > 0: maxResults else: high(int)
+    for region in queryRemoteRegions(p):
+      if result.len >= maxScan: break
+      try:
+        let data = readRemote(p, region.base, region.size)
+        let endIdx = data.len - pbs.len
+        var i = 0
+        while i <= endIdx:
+          var matched = true
+          for j in 0 ..< pbs.len:
+            if not pbs[j].isWildcard and data[i + j] != pbs[j].value:
+              matched = false; break
+          if matched:
+            result.add(cast[pointer](cast[uint](region.base) + uint(i)))
+            if result.len >= maxScan: break
+          inc i
+      except MemAccessError:
+        continue
 
 else:
   # 非 Windows 平台
@@ -250,4 +332,19 @@ else:
     raise newException(MemError, "only supported on Windows")
 
   proc scanRemoteValue*[T](p: Process, value: T, maxResults: int = 100): seq[pointer] =
+    raise newException(MemError, "only supported on Windows")
+
+  proc scanRemoteBytes*(p: Process, pattern: openArray[byte], maxResults = 100): seq[pointer] =
+    raise newException(MemError, "only supported on Windows")
+
+  proc scanRemotePattern*(p: Process, patternStr: string, maxResults = 100): seq[pointer] =
+    raise newException(MemError, "only supported on Windows")
+
+  proc readRemoteOf*[T](p: Process, address: pointer, offset: int = 0): T =
+    raise newException(MemError, "only supported on Windows")
+
+  proc writeRemoteOf*[T](p: Process, address: pointer, value: T, offset: int = 0) =
+    raise newException(MemError, "only supported on Windows")
+
+  proc hexDumpRemote*(p: Process, address: pointer, size: int): string =
     raise newException(MemError, "only supported on Windows")
