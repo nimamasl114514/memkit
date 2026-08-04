@@ -25,9 +25,9 @@
 - **Snapshots** — take memory snapshots and diff to find changes
 - **Module enumeration** — list/find loaded modules (DLL/SO)
 - **Inline hooks** — detour function calls with trampoline support
-- **Cross-process** — remote read/write/scan (Windows)
-- **Cross-platform** — Windows and POSIX (Linux/macOS)
-- **Tested** — 48 unit tests, all passing on Nim 2.2.x
+- **Cross-process** — remote read/write/scan (Windows + Linux)
+- **Cross-platform** — Windows and Linux fully supported; macOS compiles but remote ops raise at runtime
+- **Tested** — 80+ unit tests covering edge cases and error paths, all passing on Nim 2.2.x
 
 ### Install
 
@@ -187,15 +187,30 @@ withHook(target, detour):   # RAII hook
 HookManager                 # batch hook management
 ```
 
-#### Cross-Process (Windows)
+#### Cross-Process (Windows + Linux)
 
 ```nim
-openProcess(pid)            # open remote process
+openProcess(pid)            # open remote process (Windows: OpenProcess, Linux: /proc/$pid/mem)
 readRemote(p, addr, size)   # read remote memory
 writeRemote(p, addr, data)  # write remote memory
-scanRemoteBytes(p, ...)     # scan remote memory
-scanRemotePattern(p, ...)   # scan with wildcard pattern
-listRemoteModules(p)        # enumerate remote modules
+scanRemoteBytes(p, pattern, config)       # scan remote memory -> seq[ScanResult]
+scanRemotePattern(p, "AA BB ?? CC", config)  # wildcard scan -> seq[ScanResult]
+scanRemoteValue[T](p, value, config)      # typed value scan -> seq[ScanResult]
+scanRemoteFirst(p, pattern)               # first match -> pointer
+scanRemoteFirstPattern(p, patternStr)     # first wildcard match -> pointer
+hexDumpRemote(p, addr, size)              # hex dump remote memory
+readRemoteOf[T](p, addr, offset)         # generic typed read
+writeRemoteOf[T](p, addr, value, offset) # generic typed write
+queryRemoteRegions(p)                    # enumerate remote regions
+withProcess(name, p): body               # RAII process handle
+# 极简 API (传进程名即可，自动开关句柄)
+readProcess(name, addr, size)             # read by process name
+writeProcess(name, addr, data)            # write by process name
+readProcessOf[T](name, addr)              # typed read by name
+writeProcessOf[T](name, addr, value)      # typed write by name
+scanProcess(name, pattern, config)        # scan by name -> seq[ScanResult]
+scanProcessValue[T](name, value, config)  # typed scan by name -> seq[ScanResult]
+scanProcessPattern(name, patternStr, config)  # wildcard scan by name -> seq[ScanResult]
 ```
 
 #### Allocator
@@ -270,10 +285,10 @@ memkit/
 │   ├── snapshot.nim    # memory snapshots and diffing
 │   ├── module.nim      # module enumeration
 │   ├── hook.nim        # inline hooks (detours)
-│   ├── external.nim    # cross-process operations (Windows)
+│   ├── external.nim    # cross-process operations (Windows + Linux)
 │   └── memkit.nim      # main module
 ├── tests/
-│   └── test_all.nim    # 48 unit tests
+│   └── test_all.nim    # 80+ unit tests
 ├── examples/
 │   ├── demo.nim        # basic demo
 │   ├── advanced.nim    # v3.0 features demo
@@ -285,8 +300,11 @@ memkit/
 ### Build
 
 ```bash
-# Run tests
+# Run tests (use build.cmd on Windows to avoid PATH collisions)
 nim c --path:src -r tests/test_all.nim
+
+# Or use build.cmd (Windows)
+build.cmd
 
 # Run demo
 nim c --path:src -r examples/demo.nim
@@ -296,6 +314,9 @@ nim c --path:src -r examples/advanced.nim
 
 # Release build
 nim c -d:release --path:src -r examples/advanced.nim
+
+# Cross-compile for Linux (from Windows)
+nim c --os:linux --cpu:amd64 --path:src tests/test_all.nim
 ```
 
 ---
@@ -318,9 +339,9 @@ nim c -d:release --path:src -r examples/advanced.nim
 - **内存快照** — 拍摄快照并比较差异，"未知初始值"搜索法
 - **模块枚举** — 列出/查找已加载模块 (DLL/SO)
 - **内联钩子** — 函数劫持 (detour)，支持 trampoline 调用原函数
-- **跨进程** — 远程读写/搜索 (Windows)
-- **跨平台** — 支持 Windows 和 POSIX (Linux/macOS)
-- **经过测试** — 48 个单元测试，在 Nim 2.2.x 上全部通过
+- **跨进程** — 远程读写/搜索 (Windows + Linux)
+- **跨平台** — Windows 和 Linux 完整支持；macOS 可编译但远程操作运行时 raise
+- **经过测试** — 80+ 个单元测试覆盖边界条件和错误路径，在 Nim 2.2.x 上全部通过
 
 ### 安装
 
@@ -480,15 +501,30 @@ withHook(target, detour):   # RAII 钩子
 HookManager                 # 批量钩子管理
 ```
 
-#### 跨进程 (Windows)
+#### 跨进程 (Windows + Linux)
 
 ```nim
-openProcess(pid)            # 打开远程进程
+openProcess(pid)            # 打开远程进程 (Windows: OpenProcess, Linux: /proc/$pid/mem)
 readRemote(p, addr, size)   # 读取远程内存
 writeRemote(p, addr, data)  # 写入远程内存
-scanRemoteBytes(p, ...)     # 搜索远程内存
-scanRemotePattern(p, ...)   # 通配符模式搜索
-listRemoteModules(p)        # 枚举远程模块
+scanRemoteBytes(p, pattern, config)       # 搜索远程内存 -> seq[ScanResult]
+scanRemotePattern(p, "AA BB ?? CC", config)  # 通配符模式搜索 -> seq[ScanResult]
+scanRemoteValue[T](p, value, config)      # 类型化值搜索 -> seq[ScanResult]
+scanRemoteFirst(p, pattern)               # 第一个匹配 -> pointer
+scanRemoteFirstPattern(p, patternStr)     # 第一个通配符匹配 -> pointer
+hexDumpRemote(p, addr, size)              # 远程 hex dump
+readRemoteOf[T](p, addr, offset)         # 泛型类型读取
+writeRemoteOf[T](p, addr, value, offset) # 泛型类型写入
+queryRemoteRegions(p)                    # 枚举远程内存区域
+withProcess(name, p): body               # RAII 进程句柄
+# 极简 API (传进程名即可，自动开关句柄)
+readProcess(name, addr, size)             # 按进程名读取
+writeProcess(name, addr, data)            # 按进程名写入
+readProcessOf[T](name, addr)              # 按进程名类型读取
+writeProcessOf[T](name, addr, value)      # 按进程名类型写入
+scanProcess(name, pattern, config)        # 按进程名搜索 -> seq[ScanResult]
+scanProcessValue[T](name, value, config)  # 按进程名类型搜索 -> seq[ScanResult]
+scanProcessPattern(name, patternStr, config)  # 按进程名通配符搜索 -> seq[ScanResult]
 ```
 
 #### 分配
@@ -563,10 +599,10 @@ memkit/
 │   ├── snapshot.nim    # 内存快照与差异比较
 │   ├── module.nim      # 模块枚举
 │   ├── hook.nim        # 内联钩子 (detour)
-│   ├── external.nim    # 跨进程操作 (Windows)
+│   ├── external.nim    # 跨进程操作 (Windows + Linux)
 │   └── memkit.nim      # 主模块
 ├── tests/
-│   └── test_all.nim    # 48 个单元测试
+│   └── test_all.nim    # 80+ 个单元测试
 ├── examples/
 │   ├── demo.nim        # 基础演示
 │   ├── advanced.nim    # v3.0 新功能演示
@@ -578,8 +614,11 @@ memkit/
 ### 编译
 
 ```bash
-# 运行测试
+# 运行测试 (Windows 上可用 build.cmd 避免 PATH 冲突)
 nim c --path:src -r tests/test_all.nim
+
+# 或使用 build.cmd (Windows)
+build.cmd
 
 # 运行示例
 nim c --path:src -r examples/demo.nim
@@ -589,6 +628,9 @@ nim c --path:src -r examples/advanced.nim
 
 # 发布模式编译
 nim c -d:release --path:src -r examples/advanced.nim
+
+# 交叉编译 Linux (从 Windows)
+nim c --os:linux --cpu:amd64 --path:src tests/test_all.nim
 ```
 
 ## License

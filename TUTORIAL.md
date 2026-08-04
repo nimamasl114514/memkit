@@ -22,6 +22,9 @@
 16. [内存快照 (Snapshot)](#16-内存快照-snapshot)
 17. [模块枚举 (Module)](#17-模块枚举-module)
 18. [内联钩子 (Hook)](#18-内联钩子-hook)
+19. [跨进程操作 (Cross-Process)](#19-跨进程操作-cross-process)
+20. [跨平台支持](#20-跨平台支持)
+21. [异常类型](#21-异常类型)
 
 ---
 
@@ -611,6 +614,15 @@ echo "ntdll 基址: 0x", cast[uint](ntdll.base).toHex(16)
 # 查找包含某地址的模块
 let m = findModuleAt(someAddr)
 echo "地址所在模块: ", m.name
+
+# 在远程进程中查询模块 (Windows + Linux)
+var p = openProcess("target.exe")
+let mods = listModules(p)  # 枚举远程进程模块
+let mod = findModule(p, "kernel32.dll")
+p.close()
+```
+
+> **跨平台支持**: Windows 使用 `CreateToolhelp32Snapshot`，Linux 使用 `/proc/$pid/maps`。
 ```
 
 ### 18. 内联钩子 (Hook)
@@ -638,7 +650,137 @@ withHook(targetFunc, hookFunc):
 
 ---
 
-## 异常类型
+## 19. 跨进程操作 (Cross-Process)
+
+memkit 支持跨进程内存读写和搜索，Windows 和 Linux 均可使用。
+
+### 打开进程
+
+```nim
+# 按 PID 打开
+var p = openProcess(1234, writeAccess = false)  # 只读
+var pw = openProcess(1234, writeAccess = true)   # 读写
+
+# 按名称打开
+var p = openProcess("calc.exe")
+echo "PID: ", p.pid
+p.close()  # 记得关闭
+
+# RAII 方式 (推荐)
+withProcess("calc.exe", p):
+  let data = readRemote(p, addr, 64)
+  # p 自动关闭
+```
+
+### 远程读写
+
+```nim
+withProcess("target.exe", p):
+  # 读取远程内存
+  let data = readRemote(p, baseAddr, 64)
+  echo hexDumpRemote(p, baseAddr, 64)
+
+  # 读取类型值
+  let hp = readRemoteInt32(p, hpAddr)
+  let gold = readRemoteOf[uint64](p, goldAddr)
+
+  # 写入远程内存
+  writeRemote(p, hpAddr, [byte 0x39, 0x05, 0x00, 0x00])
+  writeRemoteInt32(p, hpAddr, 999)
+  writeRemoteOf(p, goldAddr, 999999'u64)
+```
+
+### 远程搜索
+
+```nim
+withProcess("target.exe", p):
+  # 按字节模式搜索
+  let results = scanRemoteBytes(p, [byte 0x90, 0x90, 0x90])
+  echo "找到 ", results.len, " 个匹配"
+  for r in results:
+    echo "  地址: 0x", cast[uint](r.address).toHex(16)
+
+  # 通配符模式搜索
+  let hits = scanRemotePattern(p, "48 8B ?? D8")
+
+  # 按类型值搜索
+  let found = scanRemoteValue(p, 100'i32)
+
+  # 只取第一个结果
+  let addr = scanRemoteFirst(p, [byte 0xCC, 0xCC])
+  if addr != nil:
+    echo "第一个匹配: 0x", cast[uint](addr).toHex(16)
+
+  # 使用 ScanConfig 控制搜索
+  let cfg = ScanConfig(startOffset: 0, maxResults: 100, alignment: 4)
+  let limited = scanRemoteBytes(p, pattern, cfg)
+```
+
+### 极简 API (传进程名即可)
+
+```nim
+# 无需手动开关句柄
+let data = readProcess("calc.exe", addr, 64)
+writeProcess("calc.exe", addr, [byte 0x90])
+let val = readProcessOf[int32]("calc.exe", addr)
+writeProcessOf("calc.exe", addr, 999'i32)
+let results = scanProcess("calc.exe", [byte 0x90, 0x90])
+```
+
+### 查询远程内存区域
+
+```nim
+withProcess("target.exe", p):
+  let regions = queryRemoteRegions(p)
+  echo "可读区域数: ", regions.len
+  for r in regions:
+    echo "  base=0x", cast[uint](r.base).toHex(16), " size=", r.size
+```
+
+---
+
+## 20. 跨平台支持
+
+### 平台支持矩阵
+
+| 功能 | Windows | Linux | macOS |
+|------|---------|-------|-------|
+| 本地内存读写 | ✅ | ✅ | ✅ |
+| 内存保护 | ✅ | ✅ | ✅ |
+| 区域查询 | ✅ | ✅ | ✅ |
+| 模块枚举 | ✅ | ✅ | ⚠️ 运行时 raise |
+| 跨进程读写 | ✅ | ✅ | ⚠️ 运行时 raise |
+| 跨进程搜索 | ✅ | ✅ | ⚠️ 运行时 raise |
+| 内联钩子 | ✅ x86/x64 | ✅ x86/x64 | ✅ x86/x64 |
+
+### 实现方式
+
+| 功能 | Windows | Linux |
+|------|---------|-------|
+| 跨进程读写 | `ReadProcessMemory` / `WriteProcessMemory` | `/proc/$pid/mem` + `pread` / `pwrite` |
+| 进程枚举 | `CreateToolhelp32Snapshot` | 遍历 `/proc/` 目录 |
+| 模块枚举 | `Module32First/Next` | 解析 `/proc/$pid/maps` |
+| 内存区域 | `VirtualQueryEx` | 解析 `/proc/$pid/maps` |
+| 内存保护 | `VirtualProtect` | `mprotect` |
+
+### 编译
+
+```bash
+# Windows
+nim c --path:src -r tests/test_all.nim
+
+# Linux
+nim c --path:src -r tests/test_all.nim
+
+# 交叉编译 (从 Windows 编译 Linux)
+nim c --os:linux --cpu:amd64 --path:src tests/test_all.nim
+```
+
+> **注意**: Linux 下打开 `/proc/$pid/mem` 需要 root 权限或 `PTRACE_MODE_ATTACH` 权限。
+
+---
+
+## 21. 异常类型
 
 | 异常 | 触发场景 |
 |------|----------|

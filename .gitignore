@@ -8,5 +8,13 @@ nimble.develop
 nimble.paths
 nimbledeps
 
+# Sensitive files
+.env
+.env.*
+*.p12
+*.pem
+*.key
+*.pfx
+
 # Internal development docs (spec-driven-development artifacts)
 specs/

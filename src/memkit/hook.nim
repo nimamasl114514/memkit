@@ -68,6 +68,11 @@ elif defined(i386):
     result[0] = 0xE9'u8
     copyMem(result[1].addr, rel.unsafeAddr, 4)
 
+else:
+  # 非 x86/x64 架构: 提供桩函数保证编译通过
+  proc genJmp(src, dst: pointer): seq[byte] =
+    raise newException(MemError, "inline hook only supports x86/x64")
+
 # ── 创建钩子 ────────────────────────────────────────────────
 
 proc newHook*(target, detour: pointer): Hook =

@@ -17,6 +17,14 @@
 11. [Manual Allocation](#11-manual-allocation)
 12. [Template Reference](#12-template-reference)
 13. [Full Example](#13-full-example)
+14. [Pointer Chains (PointerChain)](#14-pointer-chains-pointerchain)
+15. [Memory Stream (MemStream)](#15-memory-stream-memstream)
+16. [Snapshots (Snapshot)](#16-snapshots-snapshot)
+17. [Module Enumeration (Module)](#17-module-enumeration-module)
+18. [Inline Hooks (Hook)](#18-inline-hooks-hook)
+19. [Cross-Process Operations](#19-cross-process-operations)
+20. [Cross-Platform Support](#20-cross-platform-support)
+21. [Exception Types](#21-exception-types)
 
 ---
 
@@ -514,3 +522,273 @@ withMem(256, true, mem):
 | `MemAccessError` | nil pointer, out-of-bounds access |
 | `MemAllocError` | Allocation failed, freeing nil |
 | `MemProtectError` | Protection change failed |
+
+---
+
+## v3.0 Features
+
+### 14. Pointer Chains (PointerChain)
+
+Multi-level pointer resolution, a classic game hacking technique:
+
+```nim
+import memkit
+
+# Game data structure: base -> [0x10] -> [0x24] -> [0x08] -> HP
+let hp = chain(baseAddr, [0x10, 0x24, 0x08])
+echo "HP address: ", hp.resolve()
+echo "Current HP: ", hp.read(int32)
+hp.write(999'i32)  # Modify HP
+
+# Check if chain is valid
+if hp.valid():
+  echo "chain valid"
+
+# Auto-discover pointer chain
+let found = findChain(baseAddr, 0x1000, targetAddr, maxDepth=4)
+if found.isSome():
+  echo "found chain: ", found.get()
+```
+
+### 15. Memory Stream (MemStream)
+
+Cursor-based sequential read/write, ideal for parsing binary structures:
+
+```nim
+withMem(128, true, mem):
+  var s = memStream(mem)
+
+  # Sequential write
+  s.writeInt32(42)
+  s.writeFloat64(3.14)
+  s.writeCString("Hello")
+  s.writeBool(true)
+
+  # Seek back and read
+  s.seek(0)
+  echo s.readInt32()    # 42
+  echo s.readFloat64()  # 3.14
+  echo s.readCString()  # Hello
+  echo s.readBool()     # true
+
+  # Cursor operations
+  echo s.pos(), "/", s.len()
+  echo "remaining: ", s.remaining(), " bytes"
+```
+
+### 16. Snapshots (Snapshot)
+
+Take snapshots and diff to find changes — "unknown initial value" search method:
+
+```nim
+withMem(64, true, mem):
+  for i in 0..<64: mem[i] = byte(i)
+
+  # Take snapshot
+  let snap = snapshot(mem)
+
+  # Modify a few bytes
+  mem[10] = 0xFF
+  mem[11] = 0xEE
+  mem[30] = 0xAA
+
+  # Diff
+  let diffs = snap.diff(mem)
+  echo "changes: ", diffs.len
+  for d in diffs:
+    echo d  # Diff(off=0x0A, 0x0A -> 0xFF)
+
+  # Diff by regions (merge contiguous changes)
+  let regions = snap.diffRegions(mem)
+  echo "change regions: ", regions.len
+
+  # Filter by alignment (only 4-byte aligned changes)
+  let aligned = snap.diffFiltered(mem, alignment=4)
+
+  # Search within snapshot
+  let offsets = snap.findInSnapshot([byte(0x0A), byte(0x0B)])
+```
+
+### 17. Module Enumeration (Module)
+
+List and find loaded DLLs/SOs:
+
+```nim
+# List all modules in current process
+let mods = listModules()
+for m in mods:
+  echo m.name, " base=0x", cast[uint](m.base).toHex(16), " size=", m.size
+
+# Find by name
+let ntdll = findModule("ntdll.dll")
+echo "ntdll base: 0x", cast[uint](ntdll.base).toHex(16)
+
+# Find module containing an address
+let m = findModuleAt(someAddr)
+echo "module at address: ", m.name
+
+# Query modules in a remote process (Windows + Linux)
+var p = openProcess("target.exe")
+let remoteMods = listModules(p)
+let mod = findModule(p, "kernel32.dll")
+p.close()
+```
+
+> **Cross-platform**: Windows uses `CreateToolhelp32Snapshot`, Linux uses `/proc/$pid/maps`.
+
+### 18. Inline Hooks (Hook)
+
+Hijack function calls by writing a jump instruction at the entry point:
+
+```nim
+# Target function and replacement
+proc targetFunc(x: int32): int32 = x + 1
+proc hookFunc(x: int32): int32 = x * 10
+
+# Create and enable hook
+var h = newHook(targetFunc, hookFunc)
+h.enable()
+echo targetFunc(5)  # 50 (hijacked)
+
+h.disable()
+echo targetFunc(5)  # 6 (restored)
+
+# RAII style
+withHook(targetFunc, hookFunc):
+  echo targetFunc(5)  # 50
+# Auto-restored when leaving scope
+```
+
+---
+
+## 19. Cross-Process Operations
+
+memkit supports cross-process memory read/write and scanning on both Windows and Linux.
+
+### Opening Processes
+
+```nim
+# Open by PID
+var p = openProcess(1234, writeAccess = false)  # read-only
+var pw = openProcess(1234, writeAccess = true)   # read-write
+
+# Open by name
+var p = openProcess("calc.exe")
+echo "PID: ", p.pid
+p.close()  # Remember to close
+
+# RAII style (recommended)
+withProcess("calc.exe", p):
+  let data = readRemote(p, addr, 64)
+  # p auto-closed
+```
+
+### Remote Read/Write
+
+```nim
+withProcess("target.exe", p):
+  # Read remote memory
+  let data = readRemote(p, baseAddr, 64)
+  echo hexDumpRemote(p, baseAddr, 64)
+
+  # Read typed values
+  let hp = readRemoteInt32(p, hpAddr)
+  let gold = readRemoteOf[uint64](p, goldAddr)
+
+  # Write remote memory
+  writeRemote(p, hpAddr, [byte 0x39, 0x05, 0x00, 0x00])
+  writeRemoteInt32(p, hpAddr, 999)
+  writeRemoteOf(p, goldAddr, 999999'u64)
+```
+
+### Remote Scanning
+
+```nim
+withProcess("target.exe", p):
+  # Byte pattern search
+  let results = scanRemoteBytes(p, [byte 0x90, 0x90, 0x90])
+  echo "found ", results.len, " matches"
+  for r in results:
+    echo "  address: 0x", cast[uint](r.address).toHex(16)
+
+  # Wildcard pattern search
+  let hits = scanRemotePattern(p, "48 8B ?? D8")
+
+  # Search by typed value
+  let found = scanRemoteValue(p, 100'i32)
+
+  # First match only
+  let addr = scanRemoteFirst(p, [byte 0xCC, 0xCC])
+  if addr != nil:
+    echo "first match: 0x", cast[uint](addr).toHex(16)
+
+  # Use ScanConfig to control search
+  let cfg = ScanConfig(startOffset: 0, maxResults: 100, alignment: 4)
+  let limited = scanRemoteBytes(p, pattern, cfg)
+```
+
+### Simplified API (process name only)
+
+```nim
+# No need to manually open/close handles
+let data = readProcess("calc.exe", addr, 64)
+writeProcess("calc.exe", addr, [byte 0x90])
+let val = readProcessOf[int32]("calc.exe", addr)
+writeProcessOf("calc.exe", addr, 999'i32)
+let results = scanProcess("calc.exe", [byte 0x90, 0x90])
+```
+
+### Query Remote Memory Regions
+
+```nim
+withProcess("target.exe", p):
+  let regions = queryRemoteRegions(p)
+  echo "readable regions: ", regions.len
+  for r in regions:
+    echo "  base=0x", cast[uint](r.base).toHex(16), " size=", r.size
+```
+
+---
+
+## 20. Cross-Platform Support
+
+### Platform Support Matrix
+
+| Feature | Windows | Linux | macOS |
+|---------|---------|-------|-------|
+| Local memory R/W | ✅ | ✅ | ✅ |
+| Memory protection | ✅ | ✅ | ✅ |
+| Region query | ✅ | ✅ | ✅ |
+| Module enumeration | ✅ | ✅ | ⚠️ runtime raise |
+| Cross-process R/W | ✅ | ✅ | ⚠️ runtime raise |
+| Cross-process scan | ✅ | ✅ | ⚠️ runtime raise |
+| Inline hooks | ✅ x86/x64 | ✅ x86/x64 | ✅ x86/x64 |
+
+### Implementation Details
+
+| Feature | Windows | Linux |
+|---------|---------|-------|
+| Cross-process R/W | `ReadProcessMemory` / `WriteProcessMemory` | `/proc/$pid/mem` + `pread` / `pwrite` |
+| Process enumeration | `CreateToolhelp32Snapshot` | Walk `/proc/` directory |
+| Module enumeration | `Module32First/Next` | Parse `/proc/$pid/maps` |
+| Memory regions | `VirtualQueryEx` | Parse `/proc/$pid/maps` |
+| Memory protection | `VirtualProtect` | `mprotect` |
+
+### Building
+
+```bash
+# Windows
+nim c --path:src -r tests/test_all.nim
+
+# Linux
+nim c --path:src -r tests/test_all.nim
+
+# Cross-compile (from Windows to Linux)
+nim c --os:linux --cpu:amd64 --path:src tests/test_all.nim
+```
+
+> **Note**: Opening `/proc/$pid/mem` on Linux requires root or `PTRACE_MODE_ATTACH` permission.
+
+---
+
+## 21. Exception Types

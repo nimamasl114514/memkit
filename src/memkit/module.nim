@@ -105,11 +105,16 @@ when defined(windows):
   proc findModule*(p: Process, name: string): ModuleInfo {.inline.} = findModule(name, p.pid)
   proc findModuleAt*(p: Process, a: pointer): ModuleInfo {.inline.} = findModuleAt(a, p.pid)
 
-elif defined(posix):
-  proc listModules*(pid: int = 0): seq[ModuleInfo] =
-    let pid = if pid == 0: int(getCurrentProcessId()) else: pid
+elif defined(linux):
+  import std/sets
+  import std/os
+  import memkit/external
+  proc c_getpid(): cint {.importc: "getpid", header: "<unistd.h>".}
+
+  proc parseMaps(pid: int): seq[ModuleInfo] =
     var seen = initHashSet[string]()
-    for line in readFile(fmt"/proc/{pid}/maps").splitLines():
+    let content = readFile(fmt"/proc/{pid}/maps")
+    for line in content.splitLines():
       let parts = line.splitWhitespace()
       if parts.len < 6: continue
       if parts[5][0] != '/': continue
@@ -122,6 +127,10 @@ elif defined(posix):
         result.add(ModuleInfo(name: name, path: parts[5],
           base: cast[pointer](start), size: stop - start, pid: pid))
         seen.incl(name)
+
+  proc listModules*(pid: int = 0): seq[ModuleInfo] =
+    let pid = if pid == 0: int(c_getpid()) else: pid
+    parseMaps(pid)
 
   proc findModule*(name: string, pid: int = 0): ModuleInfo =
     let ln = name.toLowerAscii()
@@ -139,6 +148,36 @@ elif defined(posix):
   proc moduleBase*(name: string, pid: int = 0): pointer {.inline.} = findModule(name, pid).base
   proc moduleSize*(name: string, pid: int = 0): int {.inline.} = findModule(name, pid).size
 
+  # 远程模块查询 (通过 Process 对象)
+  proc listModules*(p: Process): seq[ModuleInfo] {.inline.} = parseMaps(p.pid)
+  proc findModule*(p: Process, name: string): ModuleInfo =
+    let ln = name.toLowerAscii()
+    for m in parseMaps(p.pid):
+      if m.name.toLowerAscii() == ln: return m
+    raise newException(MemError, fmt"module not found: {name}")
+  proc findModuleAt*(p: Process, a: pointer): ModuleInfo =
+    let aVal = cast[uint](a)
+    for m in parseMaps(p.pid):
+      let b = cast[uint](m.base)
+      if aVal >= b and aVal < b + uint(m.size): return m
+    raise newException(MemError, fmt"no module at 0x{cast[uint](a):016X}")
+
+elif defined(posix):
+  # macOS 等: 编译通过但运行时 raise
+  proc listModules*(pid: int = 0): seq[ModuleInfo] =
+    raise newException(MemError, "module enumeration only supported on Linux/Windows")
+  proc findModule*(name: string, pid: int = 0): ModuleInfo =
+    raise newException(MemError, "module enumeration only supported on Linux/Windows")
+  proc findModuleAt*(a: pointer, pid: int = 0): ModuleInfo =
+    raise newException(MemError, "module enumeration only supported on Linux/Windows")
+  proc moduleBase*(name: string, pid: int = 0): pointer {.inline.} =
+    raise newException(MemError, "module enumeration only supported on Linux/Windows")
+  proc moduleSize*(name: string, pid: int = 0): int {.inline.} =
+    raise newException(MemError, "module enumeration only supported on Linux/Windows")
+
 else:
-  proc listModules*(pid: int = 0): seq[ModuleInfo] = raise newException(MemError, "unsupported")
-  proc findModule*(name: string, pid: int = 0): ModuleInfo = raise newException(MemError, "unsupported")
+  proc listModules*(pid: int = 0): seq[ModuleInfo] = raise newException(MemError, "unsupported platform")
+  proc findModule*(name: string, pid: int = 0): ModuleInfo = raise newException(MemError, "unsupported platform")
+  proc findModuleAt*(a: pointer, pid: int = 0): ModuleInfo = raise newException(MemError, "unsupported platform")
+  proc moduleBase*(name: string, pid: int = 0): pointer {.inline.} = raise newException(MemError, "unsupported platform")
+  proc moduleSize*(name: string, pid: int = 0): int {.inline.} = raise newException(MemError, "unsupported platform")

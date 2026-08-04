@@ -1,6 +1,8 @@
 # protect.nim - 内存保护 (跨平台)
 import std/strformat
 import memkit/common
+when defined(posix):
+  import memkit/region
 
 type
   MemoryProtection* = enum
@@ -71,9 +73,18 @@ proc setProtection*(address: pointer, size: int, protection: MemoryProtection): 
       raise newException(MemProtectError, fmt"VirtualProtect failed: 0x{cast[uint](address):X}")
     result = fromWinProt(oldProt)
   elif defined(posix):
+    # 先查询当前保护属性
+    let oldInfo = queryRegion(address)
+    var oldProt = mpReadWrite
+    if oldInfo.executable and oldInfo.writable: oldProt = mpExecuteReadWrite
+    elif oldInfo.executable and oldInfo.readable: oldProt = mpExecuteRead
+    elif oldInfo.executable: oldProt = mpExecute
+    elif oldInfo.writable: oldProt = mpReadWrite
+    elif oldInfo.readable: oldProt = mpReadOnly
+    else: oldProt = mpNoAccess
     if mprotect(address, size, toPosixProt(protection)) != 0:
       raise newException(MemProtectError, fmt"mprotect failed: 0x{cast[uint](address):X}")
-    result = mpReadWrite
+    result = oldProt
   else:
     raise newException(MemProtectError, "platform not supported")
 

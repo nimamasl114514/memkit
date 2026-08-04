@@ -24,7 +24,7 @@ import std/times
 type
   CalcHack = object
     process: Process         # 目标进程
-    results: seq[pointer]    # 候选地址列表
+    results: seq[ScanResult] # 候选地址列表
     lastValue: string        # 上次搜索的值(字符串形式)
 
 # ─── UTF-16 辅助 ───────────────────────────────────────────────
@@ -79,7 +79,8 @@ proc firstSearch(h: var CalcHack, v: string) =
   echo fmt"  正在搜索 UTF-16 '{v}' ..."
   let pattern = toUtf16(v)
   let t0 = cpuTime()
-  h.results = scanRemoteBytes(h.process, pattern, maxResults = 500)
+  let cfg = ScanConfig(startOffset: 0, maxResults: 500, alignment: 1)
+  h.results = scanRemoteBytes(h.process, pattern, cfg)
   let elapsed = cpuTime() - t0
   h.lastValue = v
   echo fmt"  搜索完成，耗时 {elapsed:.2f}s，找到 {h.results.len} 个匹配"
@@ -89,12 +90,12 @@ proc refineSearch(h: var CalcHack, v: string) =
   echo fmt"  正在过滤: 保留值等于 '{v}' 的地址 ..."
   let pattern = toUtf16(v)
   let plen = pattern.len
-  var filtered: seq[pointer] = @[]
-  for address in h.results:
+  var filtered: seq[ScanResult] = @[]
+  for r in h.results:
     try:
-      let data = readRemote(h.process, address, plen)
+      let data = readRemote(h.process, r.address, plen)
       if data == pattern:
-        filtered.add(address)
+        filtered.add(r)
     except MemAccessError:
       discard
   # 保存旧结果以便回滚
@@ -112,7 +113,7 @@ proc showResults(h: CalcHack) =
     return
   let showCount = min(h.results.len, 20)
   for i in 0 ..< showCount:
-    let address = h.results[i]
+    let address = h.results[i].address
     let s = try: readUtf16(h.process, address) except: "???"
     echo fmt"  [{i}] 0x{cast[uint](address):016X}  '{s}'"
   if h.results.len > showCount:
@@ -185,7 +186,7 @@ proc main() =
       echo "  [错误] 无可用地址"
       return
 
-    let targetAddr = hack.results[0]
+    let targetAddr = hack.results[0].address
     let currentVal = try: readUtf16(hack.process, targetAddr) except: "???"
     echo fmt"  锁定地址: 0x{cast[uint](targetAddr):016X}"
     echo fmt"  当前值: '{currentVal}'"
