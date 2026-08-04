@@ -56,7 +56,6 @@ elif defined(posix):
       info.label = parts[5..^1].join(" ")
     return (true, info)
 
-# 工具: 检查地址是否在区域内
 proc contains*(info: MemRegionInfo, address: pointer): bool {.inline.} =
   let a = cast[uint](address)
   let b = cast[uint](info.base)
@@ -65,7 +64,6 @@ proc contains*(info: MemRegionInfo, address: pointer): bool {.inline.} =
 proc contains*(info: MemRegionInfo, address: uint): bool {.inline.} =
   info.contains(cast[pointer](address))
 
-# 查询单个地址所在区域
 proc queryRegion*(address: pointer): MemRegionInfo =
   when defined(windows):
     var mbi: MemoryBasicInformation
@@ -92,7 +90,6 @@ proc queryRegion*(address: pointer): MemRegionInfo =
 proc queryRegion*(address: uint): MemRegionInfo {.inline.} =
   queryRegion(cast[pointer](address))
 
-# 查询所有区域
 proc queryAllRegions*(): seq[MemRegionInfo] =
   when defined(windows):
     var addrVal = 0'u
@@ -119,7 +116,6 @@ proc queryAllRegions*(): seq[MemRegionInfo] =
   else:
     raise newException(MemAccessError, "platform not supported")
 
-# 过滤查询
 proc queryReadableRegions*(): seq[MemRegionInfo] =
   for r in queryAllRegions():
     if r.readable: result.add(r)
@@ -132,7 +128,6 @@ proc queryExecutableRegions*(): seq[MemRegionInfo] =
   for r in queryAllRegions():
     if r.executable: result.add(r)
 
-# 工具
 proc `$`*(info: MemRegionInfo): string =
   var perms = ""
   perms.add(if info.readable: 'R' else: '-')

@@ -63,14 +63,12 @@ when defined(windows):
     PAGE_EXECUTE_READWRITE = 0x40'u32
     MEM_COMMIT = 0x1000'u32
 
-  # 进程句柄类型
   type
     Process* = object
       pid*: DWORD
       handle*: HANDLE
       name*: string
 
-  # 枚举进程
   proc listProcesses*(): seq[Process] =
     let snap = createToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
     if snap == nil: return
@@ -88,14 +86,12 @@ when defined(windows):
           break
     discard closeHandle(snap)
 
-  # 按名称查找进程
   proc findProcess*(name: string): Process =
     for p in listProcesses():
       if p.name.toLowerAscii() == name.toLowerAscii():
         return p
     raise newException(MemError, fmt"process not found: {name}")
 
-  # 打开进程
   proc openProcess*(pid: DWORD, writeAccess: bool = false): Process =
     let access = if writeAccess:
       PROCESS_VM_READ or PROCESS_VM_WRITE or PROCESS_VM_OPERATION or PROCESS_QUERY_INFORMATION
@@ -116,7 +112,6 @@ when defined(windows):
       discard closeHandle(p.handle)
       p.handle = nil
 
-  # 读取外部进程内存
   proc readRemote*(p: Process, address: pointer, size: int, offset: int = 0): seq[byte] =
     if p.handle == nil: raise newException(MemError, "process not opened")
     if size <= 0: return @[]
@@ -138,7 +133,6 @@ when defined(windows):
     let data = readRemote(p, address, 4, offset)
     copyMem(result.addr, data[0].addr, 4)
 
-  # 写入外部进程内存
   proc writeRemote*(p: Process, address: pointer, data: openArray[byte], offset: int = 0) =
     if p.handle == nil: raise newException(MemError, "process not opened")
     if data.len == 0: return
@@ -161,7 +155,6 @@ when defined(windows):
     if writeProcessMemory(p.handle, addrPtr, addr v, 8, addr bytesWritten) == 0:
       raise newException(MemAccessError, fmt"WriteProcessMemory failed: 0x{cast[uint](addrPtr):X}")
 
-  # 扫描外部进程内存
   type
     RemoteRegion* = object
       base*: pointer
@@ -180,7 +173,6 @@ when defined(windows):
       addrVal += uint(mbi.regionSize)
       if mbi.regionSize == 0: break
 
-  # 在外部进程中搜索值
   proc scanRemoteValue*[T](p: Process, value: T,
                            config: ScanConfig = defaultScanConfig()): seq[ScanResult] =
     ## 在外部进程中搜索类型值
@@ -210,7 +202,6 @@ when defined(windows):
       except MemAccessError:
         continue
 
-  # 远程 hex dump
   proc hexDumpRemote*(p: Process, address: pointer, size: int): string =
     let data = readRemote(p, address, size)
     for i in 0 ..< data.len:
@@ -221,8 +212,6 @@ when defined(windows):
       if (i + 1) mod 8 == 0 and (i + 1) mod 16 != 0:
         result.add(' ')
     result.add('\n')
-
-  # ── 远程泛型读写 ──────────────────────────────────────────
 
   proc readRemoteOf*[T](p: Process, address: pointer, offset: int = 0): T =
     ## 泛型读取远程进程内存
@@ -237,22 +226,18 @@ when defined(windows):
     if writeProcessMemory(p.handle, ap, addr v, sizeof(T), addr bw) == 0:
       raise newException(MemAccessError, fmt"write failed: 0x{cast[uint](ap):X}")
 
-  # 便捷远程读取
   proc readRemoteFloat32*(p: Process, a: pointer, off = 0): float32 {.inline.} = readRemoteOf[float32](p, a, off)
   proc readRemoteFloat64*(p: Process, a: pointer, off = 0): float64 {.inline.} = readRemoteOf[float64](p, a, off)
   proc readRemoteUint64*(p: Process, a: pointer, off = 0): uint64 {.inline.} = readRemoteOf[uint64](p, a, off)
   proc readRemoteInt8*(p: Process, a: pointer, off = 0): int8 {.inline.} = readRemoteOf[int8](p, a, off)
   proc readRemoteInt16*(p: Process, a: pointer, off = 0): int16 {.inline.} = readRemoteOf[int16](p, a, off)
 
-  # 便捷远程写入
   proc writeRemoteInt8*(p: Process, a: pointer, v: int8, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
   proc writeRemoteInt16*(p: Process, a: pointer, v: int16, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
   proc writeRemoteUint32*(p: Process, a: pointer, v: uint32, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
   proc writeRemoteUint64*(p: Process, a: pointer, v: uint64, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
   proc writeRemoteFloat32*(p: Process, a: pointer, v: float32, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
   proc writeRemoteFloat64*(p: Process, a: pointer, v: float64, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
-
-  # ── 远程模式搜索 ──────────────────────────────────────────
 
   proc scanRemoteBytes*(p: Process, pattern: openArray[byte],
                       config: ScanConfig = defaultScanConfig()): seq[ScanResult] =
@@ -315,8 +300,6 @@ when defined(windows):
     let results = scanRemotePattern(p, patternStr, cfg)
     if results.len > 0: results[0].address else: nil
 
-  # ── 极简 API: 传进程名即可，自动开关句柄 ──────────────────
-
   proc readProcess*(name: string, address: pointer, size: int, offset: int = 0): seq[byte] =
     ## 按进程名读取内存 (自动开句柄、自动关闭)
     var p = openProcess(name, writeAccess = false)
@@ -374,8 +357,6 @@ when defined(windows):
     try: result = scanRemotePattern(p, patternStr, config)
     finally: p.close()
 
-  # ── withProcess: RAII 进程句柄 ────────────────────────────
-
   template withProcess*(name: string, writeAccess: bool, pName: untyped, body: untyped) =
     ## RAII 进程句柄，离开作用域自动关闭
     ## var p = openProcess("calc.exe") ... p.close()
@@ -394,7 +375,6 @@ when defined(windows):
       body
 
 elif defined(linux):
-  # ── Linux: 基于 /proc/$pid/mem 实现 ──────────────────────
   import std/os
 
   proc c_open(path: cstring, flags: cint): cint {.importc: "open", header: "<fcntl.h>".}
@@ -421,7 +401,6 @@ elif defined(linux):
   proc fd(p: Process): cint {.inline.} =
     if p.handle == nil: -1.cint else: cast[cint](cast[uint](p.handle))
 
-  # 枚举进程
   proc listProcesses*(): seq[Process] =
     for kind, path in walkDir("/proc"):
       if kind != pcDir: continue
@@ -457,7 +436,6 @@ elif defined(linux):
       discard c_close(fd(p))
       p.handle = nil
 
-  # 读取远程进程内存
   proc readRemote*(p: Process, address: pointer, size: int, offset: int = 0): seq[byte] =
     if p.handle == nil: raise newException(MemError, "process not opened")
     if size <= 0: return @[]
@@ -467,7 +445,6 @@ elif defined(linux):
     if n != size:
       raise newException(MemAccessError, fmt"pread failed: 0x{cast[uint](address):X} (read {n}/{size})")
 
-  # 写入远程进程内存
   proc writeRemote*(p: Process, address: pointer, data: openArray[byte], offset: int = 0) =
     if p.handle == nil: raise newException(MemError, "process not opened")
     if data.len == 0: return
@@ -476,7 +453,6 @@ elif defined(linux):
     if n != data.len:
       raise newException(MemAccessError, fmt"pwrite failed: 0x{cast[uint](address):X} (wrote {n}/{data.len})")
 
-  # 查询远程内存区域
   proc queryRemoteRegions*(p: Process): seq[RemoteRegion] =
     if p.handle == nil: raise newException(MemError, "process not opened")
     let content = readFile(fmt"/proc/{p.pid}/maps")
@@ -490,7 +466,6 @@ elif defined(linux):
       let stop = parseHexInt("0x" & rng[1])
       result.add(RemoteRegion(base: cast[pointer](start), size: stop - start))
 
-  # 远程 hex dump
   proc hexDumpRemote*(p: Process, address: pointer, size: int): string =
     let data = readRemote(p, address, size)
     for i in 0 ..< data.len:
@@ -501,8 +476,6 @@ elif defined(linux):
       if (i + 1) mod 8 == 0 and (i + 1) mod 16 != 0:
         result.add(' ')
     result.add('\n')
-
-  # ── 远程泛型读写 ──────────────────────────────────────────
 
   proc readRemoteOf*[T](p: Process, address: pointer, offset: int = 0): T =
     let data = readRemote(p, address, sizeof(T), offset)
@@ -515,7 +488,6 @@ elif defined(linux):
     if n != sizeof(T):
       raise newException(MemAccessError, fmt"pwrite failed: 0x{cast[uint](address):X}")
 
-  # 便捷远程读取
   proc readRemoteInt32*(p: Process, a: pointer, off = 0): int32 {.inline.} = readRemoteOf[int32](p, a, off)
   proc readRemoteInt64*(p: Process, a: pointer, off = 0): int64 {.inline.} = readRemoteOf[int64](p, a, off)
   proc readRemoteUint32*(p: Process, a: pointer, off = 0): uint32 {.inline.} = readRemoteOf[uint32](p, a, off)
@@ -525,7 +497,6 @@ elif defined(linux):
   proc readRemoteInt8*(p: Process, a: pointer, off = 0): int8 {.inline.} = readRemoteOf[int8](p, a, off)
   proc readRemoteInt16*(p: Process, a: pointer, off = 0): int16 {.inline.} = readRemoteOf[int16](p, a, off)
 
-  # 便捷远程写入
   proc writeRemoteInt8*(p: Process, a: pointer, v: int8, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
   proc writeRemoteInt16*(p: Process, a: pointer, v: int16, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
   proc writeRemoteInt32*(p: Process, a: pointer, v: int32, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
@@ -534,8 +505,6 @@ elif defined(linux):
   proc writeRemoteUint64*(p: Process, a: pointer, v: uint64, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
   proc writeRemoteFloat32*(p: Process, a: pointer, v: float32, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
   proc writeRemoteFloat64*(p: Process, a: pointer, v: float64, off = 0) {.inline.} = writeRemoteOf(p, a, v, off)
-
-  # ── 远程模式搜索 ──────────────────────────────────────────
 
   proc scanRemoteBytes*(p: Process, pattern: openArray[byte],
                       config: ScanConfig = defaultScanConfig()): seq[ScanResult] =
@@ -621,8 +590,6 @@ elif defined(linux):
     let results = scanRemotePattern(p, patternStr, cfg)
     if results.len > 0: results[0].address else: nil
 
-  # ── 极简 API ──────────────────────────────────────────────
-
   proc readProcess*(name: string, address: pointer, size: int, offset: int = 0): seq[byte] =
     var p = openProcess(name, writeAccess = false)
     try: result = readRemote(p, address, size, offset)
@@ -673,8 +640,6 @@ elif defined(linux):
     try: result = scanRemotePattern(p, patternStr, config)
     finally: p.close()
 
-  # ── withProcess: RAII ─────────────────────────────────────
-
   template withProcess*(name: string, writeAccess: bool, pName: untyped, body: untyped) =
     block:
       var pName = openProcess(name, writeAccess)
@@ -686,7 +651,6 @@ elif defined(linux):
       body
 
 else:
-  # macOS 等其他 POSIX: 编译通过但运行时 raise
   type
     Process* = object
       pid*: int

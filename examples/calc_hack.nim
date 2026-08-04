@@ -19,15 +19,11 @@ import std/strformat
 import std/strutils
 import std/times
 
-# ─── 类型定义 ──────────────────────────────────────────────────
-
 type
   CalcHack = object
     process: Process         # 目标进程
     results: seq[ScanResult] # 候选地址列表
     lastValue: string        # 上次搜索的值(字符串形式)
-
-# ─── UTF-16 辅助 ───────────────────────────────────────────────
 
 proc toUtf16(s: string): seq[byte] =
   ## 将 ASCII 字符串转为 UTF-16LE 字节序列
@@ -45,8 +41,6 @@ proc readUtf16(p: Process, address: pointer, maxLen = 64): string =
     else:
       result.add('?')
 
-# ─── 辅助函数 ──────────────────────────────────────────────────
-
 proc separator(title: string) =
   echo ""
   echo "══════════════════════════════════════════════"
@@ -57,8 +51,6 @@ proc prompt(msg: string): string =
   stdout.write(msg)
   stdout.flushFile()
   result = stdin.readLine().strip()
-
-# ─── 核心函数 ──────────────────────────────────────────────────
 
 proc findCalc(): Process =
   ## 查找并打开计算器进程（读写权限）
@@ -137,21 +129,17 @@ proc modifyValue(h: CalcHack, address: pointer, newVal: string) =
   except MemAccessError as e:
     echo fmt"  ✗ 写入失败: {e.msg}"
 
-# ─── 主流程 ────────────────────────────────────────────────────
-
 proc main() =
   separator "memkit calc-hack 实战"
   echo "  使用 memkit v3.0 操作 Windows 计算器内存"
   echo "  原理: 计算器显示值以 UTF-16 字符串存储"
   echo "  流程: 搜索 → 过滤 → 修改 → 验证"
 
-  # ── Step 1: 查找计算器进程 ──
   separator "Step 1: 查找计算器进程"
   var hack = CalcHack()
   hack.process = findCalc()
 
   try:
-    # ── Step 2: 首次搜索 ──
     separator "Step 2: 首次搜索"
     echo "  请在计算器中输入一个整数（建议有特征，如 12345）"
     echo "  输入完成后，在这里输入相同的值"
@@ -167,7 +155,6 @@ proc main() =
 
     showResults(hack)
 
-    # ── Step 3: 二次过滤（循环）──
     separator "Step 3: 二次过滤"
     while hack.results.len > 1:
       echo ""
@@ -180,7 +167,6 @@ proc main() =
       refineSearch(hack, newVal)
       showResults(hack)
 
-    # ── Step 4: 修改值 ──
     separator "Step 4: 修改值"
     if hack.results.len == 0:
       echo "  [错误] 无可用地址"
@@ -197,7 +183,6 @@ proc main() =
     else:
       modifyValue(hack, targetAddr, hackVal)
 
-    # ── Step 5: Hex Dump ──
     separator "Step 5: Hex Dump 验证"
     showHexDump(hack, targetAddr)
 

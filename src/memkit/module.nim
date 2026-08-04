@@ -45,8 +45,6 @@ when defined(windows):
   proc getPID(): uint32 {.
     stdcall, dynlib: "kernel32", importc: "GetCurrentProcessId".}
 
-# ── 类型 ────────────────────────────────────────────────────
-
 type
   ModuleInfo* = object
     name*: string
@@ -57,8 +55,6 @@ type
 
 proc `$`*(m: ModuleInfo): string =
   fmt"Module({m.name}, base=0x{cast[uint](m.base):016X}, size={m.size})"
-
-# ── Windows ────────────────────────────────────────────────
 
 when defined(windows):
   proc fromW(w: openArray[uint16]): string =
@@ -100,7 +96,6 @@ when defined(windows):
   proc moduleBase*(name: string, pid: uint32 = 0): pointer {.inline.} = findModule(name, pid).base
   proc moduleSize*(name: string, pid: uint32 = 0): int {.inline.} = findModule(name, pid).size
 
-  # 远程
   proc listModules*(p: Process): seq[ModuleInfo] {.inline.} = listModules(p.pid)
   proc findModule*(p: Process, name: string): ModuleInfo {.inline.} = findModule(name, p.pid)
   proc findModuleAt*(p: Process, a: pointer): ModuleInfo {.inline.} = findModuleAt(a, p.pid)
@@ -148,7 +143,6 @@ elif defined(linux):
   proc moduleBase*(name: string, pid: int = 0): pointer {.inline.} = findModule(name, pid).base
   proc moduleSize*(name: string, pid: int = 0): int {.inline.} = findModule(name, pid).size
 
-  # 远程模块查询 (通过 Process 对象)
   proc listModules*(p: Process): seq[ModuleInfo] {.inline.} = parseMaps(p.pid)
   proc findModule*(p: Process, name: string): ModuleInfo =
     let ln = name.toLowerAscii()
@@ -163,7 +157,6 @@ elif defined(linux):
     raise newException(MemError, fmt"no module at 0x{cast[uint](a):016X}")
 
 elif defined(posix):
-  # macOS 等: 编译通过但运行时 raise
   proc listModules*(pid: int = 0): seq[ModuleInfo] =
     raise newException(MemError, "module enumeration only supported on Linux/Windows")
   proc findModule*(name: string, pid: int = 0): ModuleInfo =

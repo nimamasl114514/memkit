@@ -31,8 +31,6 @@ proc memStream*(p: pointer, size: int): MemStream {.inline.} =
   if p == nil: raise newException(MemAccessError, "nil pointer")
   MemStream(data: p, size: size, pos: 0)
 
-# ── 游标操作 ────────────────────────────────────────────────
-
 proc pos*(s: MemStream): int {.inline.} = s.pos
 
 proc len*(s: MemStream): int {.inline.} = s.size
@@ -50,8 +48,6 @@ proc skip*(s: var MemStream, n: int) {.inline.} =
   s.seek(s.pos + n)
 
 proc reset*(s: var MemStream) {.inline.} = s.pos = 0
-
-# ── 读取 ────────────────────────────────────────────────────
 
 template readProc(T, name) =
   proc name*(s: var MemStream): T {.inline.} =
@@ -103,8 +99,6 @@ proc readString*(s: var MemStream, n: int): string {.inline.} =
   result = readString(s.data, n, s.pos)
   s.pos += n
 
-# ── 写入 ────────────────────────────────────────────────────
-
 template writeProc(T, name) =
   proc name*(s: var MemStream, val: T) {.inline.} =
     if s.pos + sizeof(T) > s.size:
@@ -146,12 +140,8 @@ proc writeString*(s: var MemStream, str: string) {.inline.} =
   writeString(s.data, str, s.pos)
   s.pos += str.len
 
-# ── 剩余字节数 ──────────────────────────────────────────────
-
 proc remaining*(s: MemStream): int {.inline.} =
   s.size - s.pos
-
-# ── 字符串 ──────────────────────────────────────────────────
 
 proc `$`*(s: MemStream): string =
   "MemStream(pos=" & $s.pos & "/" & $s.size & ")"

@@ -95,7 +95,6 @@ proc setProtection*(mb: MemBlock, protection: MemoryProtection): MemoryProtectio
   if mb.data == nil: raise newException(MemAccessError, "MemBlock is freed")
   setProtection(mb.data, mb.size, protection)
 
-# 便捷函数
 proc makeWritable*(address: pointer, size: int): MemoryProtection {.inline.} =
   setProtection(address, size, mpReadWrite)
 

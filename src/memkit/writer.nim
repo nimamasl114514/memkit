@@ -55,7 +55,6 @@ proc writeOf*[T](mb: var MemBlock, value: T, offset: int = 0) {.inline.} =
   checkMb(mb, offset + sizeof(T))
   writeOf(mb.data, value, offset)
 
-# 写入字节序列
 proc writeBytes*(address: pointer, data: openArray[byte], offset: int = 0) =
   checkAddr(address)
   if data.len == 0: return
@@ -68,7 +67,6 @@ proc writeBytes*(mb: var MemBlock, data: openArray[byte], offset: int = 0) {.inl
   checkMb(mb, offset + data.len)
   writeBytes(mb.data, data, offset)
 
-# 写入数组
 proc writeArray*[T](address: pointer, data: openArray[T], offset: int = 0) =
   checkAddr(address)
   if data.len == 0: return
@@ -79,7 +77,6 @@ proc writeArray*[T](mb: var MemBlock, data: openArray[T], offset: int = 0) {.inl
   checkMb(mb, offset + sizeof(T) * data.len)
   writeArray(mb.data, data, offset)
 
-# 写入字符串
 proc writeString*(address: pointer, s: string, offset: int = 0) =
   checkAddr(address)
   if s.len == 0: return
@@ -89,7 +86,6 @@ proc writeString*(mb: var MemBlock, s: string, offset: int = 0) {.inline.} =
   checkMb(mb, offset + s.len)
   writeString(mb.data, s, offset)
 
-# 写入 C 字符串 (带 \0)
 proc writeCString*(address: pointer, s: string, offset: int = 0) =
   checkAddr(address)
   let dst = cast[pointer](cast[uint](address) + uint(offset))

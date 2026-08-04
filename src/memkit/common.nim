@@ -62,7 +62,6 @@ when defined(littleEndian):
 elif defined(bigEndian):
   systemEndian = BigEndian
 
-# 工具
 proc `$`*(r: MemoryRegion): string =
   "MemoryRegion(base=0x" & toHex(cast[uint](r.base)) & ", size=" & $r.size & ")"
 

@@ -32,7 +32,6 @@ proc freeMem*(p: pointer) =
 proc freeMem*[T](p: ptr UncheckedArray[T]) {.inline.} =
   freeMem(cast[pointer](p))
 
-# 便捷分配
 proc c_memset_aaf(s: pointer, c: cint, n: int): pointer {.importc: "memset", header: "<string.h>".}
 
 proc allocAndFill*(size: int, value: byte = 0): pointer =
@@ -79,7 +78,6 @@ proc toSeq*(mb: MemBlock): seq[byte] =
   result = newSeq[byte](mb.size)
   copyMem(result[0].addr, mb.data, mb.size)
 
-# 写入数据到 MemBlock
 proc setData*(mb: var MemBlock, data: openArray[byte], offset: int = 0) =
   if mb.data == nil: raise newException(MemAccessError, "MemBlock is freed")
   if offset + data.len > mb.size:

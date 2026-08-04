@@ -31,8 +31,6 @@ type
 proc `$`*(d: DiffEntry): string =
   "Diff(off=0x" & d.offset.toHex() & ", 0x" & d.oldVal.toHex(2) & " -> 0x" & d.newVal.toHex(2) & ")"
 
-# ── 拍摄快照 ────────────────────────────────────────────────
-
 proc snapshot*(mb: MemBlock): Snapshot {.inline.} =
   ## 拍摄 MemBlock 快照
   if mb.data == nil: raise newException(MemAccessError, "MemBlock is freed")
@@ -42,8 +40,6 @@ proc snapshot*(p: pointer, size: int): Snapshot {.inline.} =
   ## 拍摄裸内存快照
   if p == nil: raise newException(MemAccessError, "nil pointer")
   Snapshot(base: p, size: size, data: readBytes(p, size))
-
-# ── 比较 ────────────────────────────────────────────────────
 
 proc diff*(old: Snapshot, newSnap: Snapshot): seq[DiffEntry] =
   ## 比较两个快照, 返回所有变化的字节
@@ -64,8 +60,6 @@ proc diff*(old: Snapshot, mb: MemBlock): seq[DiffEntry] {.inline.} =
 
 proc diff*(old: Snapshot, p: pointer, size: int): seq[DiffEntry] {.inline.} =
   diff(old, snapshot(p, size))
-
-# ── 变化区域 (连续变化的块) ─────────────────────────────────
 
 type
   DiffRegion* = object
@@ -101,8 +95,6 @@ proc diffRegions*(old: Snapshot, mb: MemBlock): seq[DiffRegion] {.inline.} =
   ## 快照与当前 MemBlock 比较区域
   diffRegions(old, snapshot(mb))
 
-# ── 快照操作 ────────────────────────────────────────────────
-
 proc `[]`*(s: Snapshot, i: int): byte {.inline.} =
   if i < 0 or i >= s.size:
     raise newException(MemAccessError, "index out of bounds: " & $i)
@@ -114,8 +106,6 @@ proc toSeq*(s: Snapshot): seq[byte] {.inline.} = s.data
 
 proc `$`*(s: Snapshot): string =
   "Snapshot(base=0x" & cast[uint](s.base).toHex(16) & ", size=" & $s.size & ")"
-
-# ── 过滤差异 ────────────────────────────────────────────────
 
 proc diffFiltered*(old: Snapshot, newSnap: Snapshot,
                    alignment: int = 1): seq[DiffEntry] =
@@ -130,8 +120,6 @@ proc diffFiltered*(old: Snapshot, newSnap: Snapshot,
 proc diffFiltered*(old: Snapshot, mb: MemBlock,
                    alignment: int = 1): seq[DiffEntry] {.inline.} =
   diffFiltered(old, snapshot(mb), alignment)
-
-# ── 快照中搜索 ──────────────────────────────────────────────
 
 proc findInSnapshot*(s: Snapshot, pattern: openArray[byte]): seq[int] =
   ## 在快照数据中搜索字节模式, 返回偏移列表

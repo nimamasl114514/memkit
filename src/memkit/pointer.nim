@@ -22,8 +22,6 @@ type
     base*: pointer
     offsets*: seq[int]
 
-# ── 构造 ────────────────────────────────────────────────────
-
 proc chain*(base: pointer, offsets: openArray[int]): PointerChain {.inline.} =
   ## 创建指针链
   result.base = base
@@ -31,8 +29,6 @@ proc chain*(base: pointer, offsets: openArray[int]): PointerChain {.inline.} =
 
 proc chain*(base: uint, offsets: openArray[int]): PointerChain {.inline.} =
   chain(cast[pointer](base), offsets)
-
-# ── 本地解析 ────────────────────────────────────────────────
 
 proc resolve*(c: PointerChain): pointer =
   ## 解析指针链, 返回最终地址
@@ -52,15 +48,11 @@ proc resolve*(base: pointer, offsets: openArray[int]): pointer {.inline.} =
 proc resolve*(base: uint, offsets: openArray[int]): pointer {.inline.} =
   chain(base, offsets).resolve()
 
-# ── 读写 (本地) ─────────────────────────────────────────────
-
 proc read*(c: PointerChain, T: typedesc): T {.inline.} =
   readOf[T](c.resolve())
 
 proc write*[T](c: PointerChain, val: T) {.inline.} =
   writeOf(c.resolve(), val)
-
-# ── 验证 ────────────────────────────────────────────────────
 
 proc valid*(c: PointerChain): bool =
   if c.base == nil: return false
@@ -74,8 +66,6 @@ proc valid*(c: PointerChain): bool =
     true
   except:
     false
-
-# ── 远程 (Windows) ──────────────────────────────────────────
 
 when defined(windows):
   proc resolve*(p: Process, c: PointerChain): pointer =
@@ -121,8 +111,6 @@ when defined(windows):
     except:
       false
 
-# ── 自动发现 ────────────────────────────────────────────────
-
 proc findChain*(base: pointer, baseSize: int, target: pointer,
                 maxDepth = 4, maxOff = 0x1000): Option[PointerChain] =
   ## 暴力搜索从 base 到 target 的指针链
@@ -153,8 +141,6 @@ proc findChain*(base: pointer, baseSize: int, target: pointer,
         off += 8
     queue = nextQ
   none(PointerChain)
-
-# ── 字符串 ──────────────────────────────────────────────────
 
 proc `$`*(c: PointerChain): string =
   result = fmt"chain(base=0x{cast[uint](c.base):016X}"

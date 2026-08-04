@@ -8,7 +8,6 @@ import std/strutils
 echo "=== memkit v3.0 新功能演示 ==="
 echo ""
 
-# ── 1. 指针链 ──────────────────────────────────────────────
 echo "--- 1. 指针链 (PointerChain) ---"
 
 withMem(256, true, mem):
@@ -31,7 +30,6 @@ withMem(256, true, mem):
 
 echo ""
 
-# ── 2. 内存流 ──────────────────────────────────────────────
 echo "--- 2. 内存流 (MemStream) ---"
 
 withMem(128, true, mem):
@@ -55,7 +53,6 @@ withMem(128, true, mem):
 
 echo ""
 
-# ── 3. 快照比较 ────────────────────────────────────────────
 echo "--- 3. 快照比较 (Snapshot) ---"
 
 withMem(64, true, mem):
@@ -85,7 +82,6 @@ withMem(64, true, mem):
 
 echo ""
 
-# ── 4. 模块枚举 ────────────────────────────────────────────
 echo "--- 4. 模块枚举 (Module) ---"
 
 when defined(windows) or defined(posix):

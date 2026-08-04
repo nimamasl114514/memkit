@@ -28,8 +28,6 @@ type
     patch*: seq[byte]       ## 跳转指令字节
     patchSize*: int         ## 补丁大小 (5 或 14)
 
-# ── x86/x64 跳转指令生成 ────────────────────────────────────
-
 when defined(amd64):
   # x64: 需要判断能否用 5 字节近跳转
   # 如果地址差在 ±2GB 内, 用 jmp rel32 (5字节)
@@ -73,8 +71,6 @@ else:
   proc genJmp(src, dst: pointer): seq[byte] =
     raise newException(MemError, "inline hook only supports x86/x64")
 
-# ── 创建钩子 ────────────────────────────────────────────────
-
 proc newHook*(target, detour: pointer): Hook =
   ## 创建内联钩子 (不立即启用)
   if target == nil or detour == nil:
@@ -82,11 +78,8 @@ proc newHook*(target, detour: pointer): Hook =
   result.target = target
   result.detour = detour
   result.patch = genJmp(target, detour)
-  # 保存原始字节
   result.original = readBytes(target, result.patch.len)
   result.patchSize = result.patch.len
-
-# ── 启用/禁用 ───────────────────────────────────────────────
 
 proc enable*(h: var Hook) =
   ## 启用钩子 (写入跳转指令)
@@ -102,8 +95,6 @@ proc enabled*(h: Hook): bool =
   ## 检查钩子是否启用
   let current = readBytes(h.target, h.patchSize)
   current == h.patch
-
-# ── trampoline (调用原函数) ────────────────────────────────
 
 proc makeTrampoline*(h: Hook): pointer =
   ## 创建 trampoline: 执行原始指令后跳回 target+offset
@@ -128,8 +119,6 @@ proc makeTrampoline*(h: Hook): pointer =
     discard setProtection(tramp, size + 14, mpExecuteReadWrite)
   result = tramp
 
-# ── withHook 模板 ──────────────────────────────────────────
-
 template withHook*(target, detour: pointer, body: untyped) =
   ## 临时启用钩子, 离开作用域自动恢复
   block:
@@ -140,12 +129,8 @@ template withHook*(target, detour: pointer, body: untyped) =
     finally:
       h.disable()
 
-# ── 字符串 ──────────────────────────────────────────────────
-
 proc `$`*(h: Hook): string =
   "Hook(target=0x" & cast[uint](h.target).toHex(16) & ", detour=0x" & cast[uint](h.detour).toHex(16) & ", size=" & $h.patchSize & ")"
-
-# ── 批量钩子管理 ────────────────────────────────────────────
 
 type
   HookManager* = object
@@ -177,15 +162,11 @@ proc disable*(hm: var HookManager, idx: int) =
 
 proc len*(hm: HookManager): int {.inline.} = hm.hooks.len
 
-# ── 清理: 恢复所有钩子 ──────────────────────────────────────
-
 proc close*(hm: var HookManager) =
     ## 恢复所有钩子
     for i in 0 ..< hm.hooks.len:
       if hm.hooks[i].enabled():
         hm.hooks[i].disable()
-
-# ── withHookManager 模板: RAII 自动清理 ─────────────────────
 
 template withHookManager*(hmName: untyped, body: untyped) =
   ## 创建 HookManager 并在离开作用域时自动恢复所有钩子

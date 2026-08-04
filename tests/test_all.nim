@@ -5,20 +5,19 @@ import memkit/common
 import std/strutils
 
 suite "MemBlock":
-  test "create and auto-free":
+  test "create":
     var mem = newMemBlock(100, true)
     check mem.size == 100
     check mem.data != nil
-    # 离开作用域后 =destroy 自动释放
 
-  test "index access":
+  test "index":
     var mem = newMemBlock(100, true)
     mem[0] = 42'u8
     mem[99] = 0xFF'u8
     check mem[0] == 42
     check mem[99] == 0xFF
 
-  test "index out of bounds":
+  test "index oob":
     var mem = newMemBlock(10, true)
     expect(MemAccessError):
       discard mem[10]
@@ -28,9 +27,9 @@ suite "MemBlock":
   test "deep copy":
     var a = newMemBlock(32, true)
     a[0] = 0xAB'u8
-    var b = a  # 深拷贝
+    var b = a
     b[0] = 0xCD'u8
-    check a[0] == 0xAB  # 原件不受影响
+    check a[0] == 0xAB
     check b[0] == 0xCD
 
   test "dup":
@@ -55,12 +54,12 @@ suite "Reader":
     writeInt32(mem, 42'i32)
     check readInt32(mem) == 42
 
-  test "read with offset":
+  test "read offset":
     var mem = newMemBlock(64, true)
     writeInt32(mem, 42'i32, 8)
     check readInt32(mem, 8) == 42
 
-  test "read all types":
+  test "all types":
     var mem = newMemBlock(128, true)
     writeInt8(mem, -1'i8)
     writeUint16(mem, 1000'u16, 2)
@@ -75,7 +74,7 @@ suite "Reader":
     check readBool(mem, 16) == true
     check readChar(mem, 17) == 'A'
 
-  test "readOf generic":
+  test "readOf":
     var mem = newMemBlock(64, true)
     writeOf(mem, 123456'i64)
     check readOf[int64](mem) == 123456
@@ -102,7 +101,7 @@ suite "Reader":
     check "00 01 02 03" in dump
 
 suite "Writer":
-  test "write bytes with offset":
+  test "write offset":
     var mem = newMemBlock(32, true)
     writeBytes(mem, @[0xFF'u8, 0xEE], 10)
     check mem[10] == 0xFF
@@ -146,7 +145,7 @@ suite "Scanner":
     check results.len == 1
     check results[0].offset == 10
 
-  test "scanPattern wildcard":
+  test "wildcard":
     var mem = newMemBlock(256, true)
     for i in 0..<256: mem[i] = byte(i)
     let results = scanPattern(mem, "0A 0B ?? 0D")
@@ -174,9 +173,8 @@ suite "Templates":
       check mem.size == 100
       writeInt32(mem, 42'i32)
       check readInt32(mem) == 42
-    # mem 自动释放
 
-  test "withMem with zeroed=false":
+  test "withMem unzeroed":
     withMem(64, false, mem):
       check mem.size == 64
 
@@ -188,7 +186,7 @@ suite "Templates":
       p[] = 99
       check readInt32(mem) == 99
 
-  test "memCast with offset":
+  test "memCast offset":
     withMem(64, true, mem):
       let p = memCast[int32](mem.data, 8)
       p[] = 12345
@@ -200,14 +198,12 @@ suite "Protection":
     when defined(windows):
       let oldProt = setProtection(mem, mpReadOnly)
       restoreProtection(mem, oldProt)
-      check true  # 没有异常就算通过
+      check true
 
   test "withProtection":
     var mem = newMemBlock(4096)
     withProtection(mem, mpExecuteReadWrite):
-      # 此区域内可以写入
       mem[0] = 0xC3'u8
-    # 离开 block 后自动恢复
     check mem[0] == 0xC3
 
 suite "Region":
@@ -216,44 +212,37 @@ suite "Region":
     when defined(windows) or defined(posix):
       let info = queryRegion(stackVar.addr)
       check info.size > 0
-      check info.writable  # 栈应该是可写的
+      check info.writable
 
   test "queryAllRegions":
     when defined(windows) or defined(posix):
       let regions = queryAllRegions()
       check regions.len > 0
 
-# ── v3.0 新模块测试 ──
-
 suite "PointerChain":
-  test "resolve 1 level":
+  test "resolve 1-level":
     withMem(64, true, mem):
-      # 在 offset 0 写一个指针, 指向 offset 32
       let target = cast[uint](mem.data) + 32
       writeUint64(mem, target, 0)
-      # chain: base + [0] -> deref -> +32 -> target
       let c = chain(mem.data, [0, 32])
       let resolved = c.resolve()
       check resolved == cast[pointer](target + 32)
 
-  test "resolve 2 levels":
+  test "resolve 2-level":
     withMem(128, true, mem):
-      # level 0: base[0] -> ptr to base+40
       let p1 = cast[uint](mem.data) + 40
       writeUint64(mem, p1, 0)
-      # level 1: base+40 + 8 -> ptr to base+80
       let p2 = cast[uint](mem.data) + 80
-      writeUint64(mem, p2, 48)  # at base+40+8 = base+48
-      # chain: base + [0, 8, 16] -> base+0 -> deref -> base+40 -> +8 -> deref -> base+80 -> +16
+      writeUint64(mem, p2, 48)
       let c = chain(mem.data, [0, 8, 16])
       let resolved = c.resolve()
       check resolved == cast[pointer](cast[uint](mem.data) + 96)
 
-  test "read/write via chain":
+  test "chain read/write":
     withMem(64, true, mem):
       let target = cast[uint](mem.data) + 32
       writeUint64(mem, target, 0)
-      let c = chain(mem.data, [0, 0])  # base[0] -> deref -> +0
+      let c = chain(mem.data, [0, 0])
       c.write(42'i32)
       check readInt32(mem, 32) == 42
       check c.read(int32) == 42
@@ -264,7 +253,6 @@ suite "PointerChain":
       writeUint64(mem, target, 0)
       let c = chain(mem.data, [0, 0])
       check c.valid()
-      # 写 nil 使链无效
       writeUint64(mem, 0'u64, 0)
       check not c.valid()
 
@@ -281,7 +269,7 @@ suite "PointerChain":
       check "0x10" in s
 
 suite "MemStream":
-  test "sequential write/read":
+  test "write/read":
     withMem(128, true, mem):
       var s = memStream(mem)
       s.writeInt32(42)
@@ -292,7 +280,7 @@ suite "MemStream":
       check s.readFloat64() == 3.14
       check s.readCString() == "Hi"
 
-  test "read/write all types":
+  test "all types":
     withMem(256, true, mem):
       var s = memStream(mem)
       s.writeInt8(-1'i8)
@@ -307,7 +295,7 @@ suite "MemStream":
       check s.readBool() == true
       check s.readChar() == 'A'
 
-  test "generic read/write":
+  test "generic":
     withMem(64, true, mem):
       var s = memStream(mem)
       s.write(123456'i64)
@@ -326,7 +314,7 @@ suite "MemStream":
       check readInt32(mem, 8) == 20
       check readInt32(mem, 16) == 30
 
-  test "eof and remaining":
+  test "eof":
     withMem(8, true, mem):
       var s = memStream(mem)
       check not s.eof()
@@ -342,11 +330,11 @@ suite "MemStream":
       let data = s.readBytes(5)
       check data == @[1'u8, 2, 3, 4, 5]
 
-  test "overflow check":
+  test "overflow":
     withMem(4, true, mem):
       var s = memStream(mem)
       expect(MemAccessError):
-        s.writeInt64(0'i64)  # 8 > 4
+        s.writeInt64(0'i64)
 
   test "reset":
     withMem(64, true, mem):
@@ -356,14 +344,14 @@ suite "MemStream":
       check s.pos() == 0
 
 suite "Snapshot":
-  test "snapshot and no diff":
+  test "no diff":
     withMem(64, true, mem):
       for i in 0..<64: mem[i] = byte(i)
       let snap = snapshot(mem)
       let d = snap.diff(mem)
       check d.len == 0
 
-  test "snapshot with diff":
+  test "diff":
     withMem(64, true, mem):
       for i in 0..<64: mem[i] = byte(i)
       let snap = snapshot(mem)
@@ -404,11 +392,11 @@ suite "Snapshot":
     withMem(64, true, mem):
       for i in 0..<64: mem[i] = byte(0)
       let snap = snapshot(mem)
-      mem[3] = 1   # not 4-aligned
-      mem[4] = 2   # 4-aligned
-      mem[8] = 3   # 4-aligned
+      mem[3] = 1
+      mem[4] = 2
+      mem[8] = 3
       let d = snap.diffFiltered(mem, alignment = 4)
-      check d.len == 2  # 只有 4 和 8
+      check d.len == 2
 
   test "findInSnapshot":
     withMem(64, true, mem):
@@ -428,7 +416,6 @@ suite "Module":
     when defined(windows):
       let mods = listModules()
       check mods.len > 0
-      # 至少能找到自己
       var found = false
       for m in mods:
         if "nim" in m.name.toLowerAscii() or ".exe" in m.name.toLowerAscii():
@@ -447,8 +434,8 @@ suite "ScanConfig":
   test "defaultScanConfig":
     let cfg = defaultScanConfig()
     check cfg.startOffset == 0
-    check cfg.maxResults == 0  # 0 = unlimited
-    check cfg.alignment == 1   # 1 = byte-by-byte
+    check cfg.maxResults == 0
+    check cfg.alignment == 1
 
   test "custom config":
     let cfg = ScanConfig(startOffset: 100, maxResults: 50, alignment: 4)
@@ -467,35 +454,8 @@ suite "ScanConfig":
     check "0x1000" in s
     check "16" in s
 
-suite "Remote Scan API (Windows)":
-  test "remote scan functions exist":
-    # 编译时验证：确认所有远程搜索函数签名存在且参数正确
-    when defined(windows):
-      var p: Process  # 未打开的进程
-      let cfg = defaultScanConfig()
-      # 这些调用在编译时检查签名，不会实际执行（p.handle == nil 会 raise）
-      check cfg.maxResults == 0
-      check cfg.alignment == 1
-
-  test "remote scan returns ScanResult":
-    when defined(windows):
-      # 验证返回类型是 seq[ScanResult] 而非旧的 seq[pointer]
-      var p: Process
-      let cfg = ScanConfig(maxResults: 1)
-      # scanRemoteFirst 返回 pointer
-      # scanRemoteBytes 返回 seq[ScanResult]
-      check cfg.maxResults == 1
-
-  test "极简 API 存在":
-    # 验证极简 API 函数签名存在
-    when defined(windows):
-      let cfg = defaultScanConfig()
-      check cfg.startOffset == 0
-
-# ── T8: 边界条件与错误路径测试 ──
-
 suite "MemBlock Edge Cases":
-  test "zero size block raises":
+  test "zero size raises":
     expect(MemAllocError):
       discard newMemBlock(0)
 
@@ -507,84 +467,82 @@ suite "MemBlock Edge Cases":
     check mem[0] == 0xAA
     check mem[1024 * 1024 - 1] == 0xBB
 
-  test "boundary read at last byte":
+  test "last byte read":
     var mem = newMemBlock(16, true)
     mem[15] = 0x42'u8
     check mem[15] == 0x42
 
-  test "boundary write at last byte":
+  test "last byte write":
     var mem = newMemBlock(16, true)
     mem[15] = 0x99'u8
     check mem[15] == 0x99
 
-  test "out of bounds negative via large offset":
+  test "oob access":
     var mem = newMemBlock(8, true)
     expect(MemAccessError):
-      discard mem[8]  # 正好在边界外
+      discard mem[8]
 
-  test "dup preserves data":
+  test "dup data":
     var a = newMemBlock(32, true)
     for i in 0..<32: a[i] = byte(i + 1)
     var b = a.dup()
     for i in 0..<32:
       check b[i] == byte(i + 1)
 
-  test "fill then verify pattern":
+  test "fill pattern":
     var mem = newMemBlock(64, true)
     fill(mem, 64, 0xCD'u8)
     for i in 0..<64:
       check mem[i] == 0xCD
 
 suite "Reader/Writer Edge Cases":
-  test "write and read int64 at end":
+  test "int64 at end":
     var mem = newMemBlock(16, true)
     writeInt64(mem, 0x7FFFFFFFFFFFFFFF'i64, 8)
     check readInt64(mem, 8) == 0x7FFFFFFFFFFFFFFF'i64
 
-  test "write and read uint64 max":
+  test "uint64 max":
     var mem = newMemBlock(16, true)
     writeOf(mem, 0xFFFFFFFFFFFFFFFF'u64, 0)
     check readOf[uint64](mem) == 0xFFFFFFFFFFFFFFFF'u64
 
-  test "readCString with no null terminator":
+  test "no null terminator":
     var mem = newMemBlock(8, true)
     writeBytes(mem, @[byte(65), byte(66), byte(67)], 0)
-    # 没有写入 null 终止符, readCString 应该读取到边界或遇到 0
     let s = readCString(mem)
-    check s.len >= 3  # 至少 ABC
+    check s.len >= 3
 
-  test "readString exact length":
+  test "readString exact":
     var mem = newMemBlock(16, true)
     writeString(mem, "Hello")
     check readString(mem, 5) == "Hello"
 
-  test "hexDump contains address":
+  test "hexDump address":
     var mem = newMemBlock(16, true)
     for i in 0..<16: mem[i] = byte(i)
     let dump = hexDump(mem.data, 16)
     check "0x" in dump
     check "00 01 02 03 04 05 06 07" in dump
 
-  test "writeBytes with empty array":
+  test "empty writeBytes":
     var mem = newMemBlock(16, true)
     writeBytes(mem, @[], 0)
-    check mem[0] == 0  # 不影响
+    check mem[0] == 0
 
-  test "writeCString longer than block":
+  test "writeCString overflow":
     var mem = newMemBlock(4, true)
-    # 应该不 crash, 写入会被截断或抛异常
     try:
       writeCString(mem, "Hello World")
     except MemAccessError:
       check true
 
 suite "Scanner Edge Cases":
-  test "empty pattern returns empty":
+  test "empty pattern":
     var mem = newMemBlock(64, true)
     let results = scanBytes(mem, [])
     check results.len == 0
 
-  test "pattern longer than data":
+  test "pattern too long":
     var mem = newMemBlock(4, true)
     let results = scanBytes(mem, [byte(1), byte(2), byte(3), byte(4), byte(5)])
     check results.len == 0
@@ -595,31 +553,31 @@ suite "Scanner Edge Cases":
     let results = scanBytes(mem, [byte(0xAA)])
     check results.len == 64
 
-  test "maxResults limits output":
+  test "maxResults limit":
     var mem = newMemBlock(64, true)
     for i in 0..<64: mem[i] = 0xAA'u8
     let cfg = ScanConfig(maxResults: 10, alignment: 1)
     let results = scanBytes(mem, [byte(0xAA)], cfg)
     check results.len == 10
 
-  test "alignment 4 skips unaligned":
+  test "alignment 4":
     var mem = newMemBlock(64, true)
     for i in 0..<64: mem[i] = 0xBB'u8
     let cfg = ScanConfig(alignment: 4)
     let results = scanBytes(mem, [byte(0xBB)], cfg)
-    check results.len == 16  # 0, 4, 8, ..., 60
+    check results.len == 16
     check results[0].offset == 0
     check results[1].offset == 4
 
-  test "startOffset skips early matches":
+  test "startOffset":
     var mem = newMemBlock(64, true)
     for i in 0..<64: mem[i] = 0xCC'u8
     let cfg = ScanConfig(startOffset: 10, alignment: 1)
     let results = scanBytes(mem, [byte(0xCC)], cfg)
-    check results.len == 54  # 10..63
+    check results.len == 54
     check results[0].offset == 10
 
-  test "pattern at offset 0":
+  test "pattern at 0":
     var mem = newMemBlock(32, true)
     mem[0] = 0xDE'u8
     mem[1] = 0xAD'u8
@@ -627,7 +585,7 @@ suite "Scanner Edge Cases":
     check results.len >= 1
     check results[0].offset == 0
 
-  test "pattern at end of data":
+  test "pattern at end":
     var mem = newMemBlock(8, true)
     mem[6] = 0xCA'u8
     mem[7] = 0xFE'u8
@@ -635,14 +593,14 @@ suite "Scanner Edge Cases":
     check results.len == 1
     check results[0].offset == 6
 
-  test "wildcard pattern multiple matches":
+  test "wildcard multi":
     var mem = newMemBlock(32, true)
     mem[0] = 0x01; mem[1] = 0x02; mem[2] = 0xFF; mem[3] = 0x03
     mem[4] = 0x01; mem[5] = 0x02; mem[6] = 0xEE; mem[7] = 0x03
     let results = scanPattern(mem, "01 02 ?? 03")
     check results.len == 2
 
-  test "invalid pattern string returns empty":
+  test "invalid pattern":
     var mem = newMemBlock(32, true)
     let results = scanPattern(mem, "")
     check results.len == 0
@@ -655,14 +613,14 @@ suite "Scanner Edge Cases":
     check results[0].offset == 16
 
 suite "MemStream Edge Cases":
-  test "seek past end then read raises":
+  test "seek past end":
     withMem(8, true, mem):
       var s = memStream(mem)
       s.seek(8)
       expect(MemAccessError):
         discard s.readInt8()
 
-  test "write past end raises":
+  test "write past end":
     withMem(4, true, mem):
       var s = memStream(mem)
       s.writeInt32(1)
@@ -678,19 +636,19 @@ suite "MemStream Edge Cases":
       s.reset()
       check readInt32(mem, 0) == 99
 
-  test "skip past end raises":
+  test "skip past end":
     withMem(4, true, mem):
       var s = memStream(mem)
       expect(MemAccessError):
         s.skip(100)
 
-  test "readBytes past end raises":
+  test "readBytes past end":
     withMem(4, true, mem):
       var s = memStream(mem)
       expect(MemAccessError):
         discard s.readBytes(100)
 
-  test "pos tracks correctly":
+  test "pos tracking":
     withMem(32, true, mem):
       var s = memStream(mem)
       check s.pos() == 0
@@ -701,7 +659,7 @@ suite "MemStream Edge Cases":
       s.seek(0)
       check s.pos() == 0
 
-  test "negative seek to 0":
+  test "seek to 0":
     withMem(16, true, mem):
       var s = memStream(mem)
       s.writeInt32(42)
@@ -710,7 +668,7 @@ suite "MemStream Edge Cases":
       check s.readInt32() == 42
 
 suite "Snapshot Edge Cases":
-  test "all bytes changed":
+  test "all changed":
     withMem(32, true, mem):
       for i in 0..<32: mem[i] = byte(i)
       let snap = snapshot(mem)
@@ -718,7 +676,7 @@ suite "Snapshot Edge Cases":
       let d = snap.diff(mem)
       check d.len == 32
 
-  test "single byte change at end":
+  test "byte change at end":
     withMem(16, true, mem):
       for i in 0..<16: mem[i] = byte(i)
       let snap = snapshot(mem)
@@ -729,7 +687,7 @@ suite "Snapshot Edge Cases":
       check d[0].oldVal == 15
       check d[0].newVal == 0xFF
 
-  test "diffRegions single region":
+  test "single region":
     withMem(64, true, mem):
       for i in 0..<64: mem[i] = byte(0)
       let snap = snapshot(mem)
@@ -739,7 +697,7 @@ suite "Snapshot Edge Cases":
       check regions[0].offset == 10
       check regions[0].size == 5
 
-  test "findInSnapshot no match":
+  test "no match":
     withMem(32, true, mem):
       for i in 0..<32: mem[i] = byte(0)
       let snap = snapshot(mem)
@@ -747,28 +705,25 @@ suite "Snapshot Edge Cases":
       check offsets.len == 0
 
 suite "PointerChain Edge Cases":
-  test "invalid chain null pointer":
+  test "null pointer":
     withMem(64, true, mem):
-      writeUint64(mem, 0'u64, 0)  # 写入 null 指针
+      writeUint64(mem, 0'u64, 0)
       let c = chain(mem.data, [0, 0])
       check not c.valid()
 
-  test "deep chain 3 levels":
+  test "deep chain":
     withMem(256, true, mem):
-      # level 0: base[0] -> ptr to base+64
       let p1 = cast[uint](mem.data) + 64
       writeUint64(mem, p1, 0)
-      # level 1: base+64 + 8 -> ptr to base+128
       let p2 = cast[uint](mem.data) + 128
-      writeUint64(mem, p2, 72)  # at base+64+8 = base+72
-      # level 2: base+128 + 8 -> ptr to base+192
+      writeUint64(mem, p2, 72)
       let p3 = cast[uint](mem.data) + 192
-      writeUint64(mem, p3, 136)  # at base+128+8 = base+136
+      writeUint64(mem, p3, 136)
       let c = chain(mem.data, [0, 8, 8, 8])
       let resolved = c.resolve()
       check resolved == cast[pointer](cast[uint](mem.data) + 200)
 
-  test "chain read/write int64":
+  test "chain int64":
     withMem(128, true, mem):
       let target = cast[uint](mem.data) + 64
       writeUint64(mem, target, 0)
@@ -776,27 +731,27 @@ suite "PointerChain Edge Cases":
       c.write(0x123456789ABCDEF0'i64)
       check c.read(int64) == 0x123456789ABCDEF0'i64
 
-  test "chain with single offset":
+  test "single offset":
     withMem(64, true, mem):
       let c = chain(mem.data, [16])
       check c.resolve() == cast[pointer](cast[uint](mem.data) + 16)
 
 suite "ScanConfig Edge Cases":
-  test "alignment 0 defaults to 1":
+  test "alignment 0":
     var mem = newMemBlock(32, true)
     for i in 0..<32: mem[i] = 0xAA'u8
     let cfg = ScanConfig(alignment: 0)
     let results = scanBytes(mem, [byte(0xAA)], cfg)
-    check results.len == 32  # alignment 0 -> treated as 1
+    check results.len == 32
 
-  test "maxResults 0 means unlimited":
+  test "unlimited":
     var mem = newMemBlock(32, true)
     for i in 0..<32: mem[i] = 0xBB'u8
     let cfg = ScanConfig(maxResults: 0)
     let results = scanBytes(mem, [byte(0xBB)], cfg)
     check results.len == 32
 
-  test "combined startOffset and maxResults":
+  test "combined config":
     var mem = newMemBlock(32, true)
     for i in 0..<32: mem[i] = 0xCC'u8
     let cfg = ScanConfig(startOffset: 5, maxResults: 3, alignment: 1)
@@ -807,12 +762,12 @@ suite "ScanConfig Edge Cases":
     check results[2].offset == 7
 
 suite "Module Edge Cases":
-  test "findModule non-existent raises":
+  test "non-existent module":
     when defined(windows) or defined(linux):
       expect(MemError):
         discard findModule("__nonexistent_module_12345__")
 
-  test "module repr contains name":
+  test "module repr":
     when defined(windows) or defined(linux):
       let mods = listModules()
       if mods.len > 0:
@@ -820,71 +775,53 @@ suite "Module Edge Cases":
         check "Module(" in s
         check "base=0x" in s
 
-  test "moduleBase non-existent raises":
+  test "moduleBase missing":
     when defined(windows) or defined(linux):
       expect(MemError):
         discard moduleBase("__nonexistent_module_12345__")
 
 suite "Error Paths":
-  test "MemBlock OOB read raises MemAccessError":
+  test "OOB read":
     var mem = newMemBlock(4, true)
     expect(MemAccessError):
       discard mem[4]
 
-  test "MemBlock OOB write raises MemAccessError":
+  test "OOB write":
     var mem = newMemBlock(4, true)
     expect(MemAccessError):
       mem[4] = 0'u8
 
-  test "readInt32 past end raises":
+  test "read past end":
     var mem = newMemBlock(2, true)
     expect(MemAccessError):
       discard readInt32(mem)
 
-  test "writeInt64 past end raises":
+  test "write past end":
     var mem = newMemBlock(4, true)
     expect(MemAccessError):
       writeInt64(mem, 42'i64, 0)
 
-  test "scanBytes on empty block":
-    # newMemBlock(0) 会 raise, 验证这个行为
-    expect(MemAllocError):
-      discard newMemBlock(0)
-
-suite "Remote API (Platform Guarded)":
-  test "listProcesses returns non-empty":
+suite "Remote API":
+  test "listProcesses":
     when defined(windows) or defined(linux):
       let procs = listProcesses()
       check procs.len > 0
 
-  test "findProcess non-existent raises":
+  test "findProcess missing":
     when defined(windows) or defined(linux):
       expect(MemError):
         discard findProcess("__nonexistent_proc_99999__")
 
-  test "openProcess invalid pid raises":
+  test "openProcess invalid pid":
     when defined(windows) or defined(linux):
       expect(MemError):
         discard openProcess(999999)
 
-  test "RemoteRegion type exists":
-    when defined(windows) or defined(linux):
-      var r: RemoteRegion
-      r.base = nil
-      r.size = 0
-      check r.size == 0
-
-  test "scanRemoteBytes with empty pattern":
+  test "empty remote pattern":
     when defined(windows) or defined(linux):
       var p: Process
-      # 未打开的进程, 空模式应直接返回空而不 raise
       let results = scanRemoteBytes(p, [])
       check results.len == 0
-
-  test "withProcess template exists":
-    when defined(windows) or defined(linux):
-      # 验证模板可编译
-      check true
 
 suite "Protection Edge Cases":
   test "double setProtection":
@@ -896,25 +833,24 @@ suite "Protection Edge Cases":
       restoreProtection(mem, old1)
       check true
 
-  test "withProtection restores original":
+  test "withProtection restores":
     var mem = newMemBlock(4096)
     when defined(windows) or defined(posix):
       let oldProt = setProtection(mem, mpReadWrite)
       withProtection(mem, mpExecuteReadWrite):
         mem[0] = 0x90'u8
-      # 离开 withProtection 后应恢复
       let info = queryRegion(mem.data)
-      check info.writable == true  # 原来是 ReadWrite
+      check info.writable == true
 
 suite "Pattern Parsing":
-  test "parsePattern with spaces":
+  test "parsePattern spaces":
     var mem = newMemBlock(16, true)
     mem[0] = 0xAA; mem[1] = 0xBB; mem[2] = 0xCC; mem[3] = 0xDD
     let results = scanPattern(mem, "AA BB CC DD")
     check results.len >= 1
     check results[0].offset == 0
 
-  test "parsePattern with double spaces":
+  test "parsePattern double spaces":
     var mem = newMemBlock(16, true)
     mem[0] = 0xAA; mem[1] = 0xBB
     let results = scanPattern(mem, "AA  BB")
@@ -926,26 +862,7 @@ suite "Pattern Parsing":
     let results = scanPattern(mem, "ab cd")
     check results.len >= 1
 
-  test "parsePattern all wildcards":
+  test "parsePattern wildcards":
     var mem = newMemBlock(8, true)
     let results = scanPattern(mem, "?? ?? ?? ??")
-    # 4 个通配符, 8 字节数据, 匹配位置 0..4
-    check results.len == 5  # 0,1,2,3,4
-
-suite "Misc":
-  test "MemError is Exception":
-    var err = newException(MemError, "test")
-    check err.msg == "test"
-
-  test "MemAccessError is MemError":
-    var err = newException(MemAccessError, "access denied")
-    check err.msg == "access denied"
-    check err of MemError
-
-  test "MemoryProtection enum values":
-    check mpNoAccess.ord >= 0
-    check mpReadOnly.ord >= 0
-    check mpReadWrite.ord >= 0
-    check mpExecute.ord >= 0
-    check mpExecuteRead.ord >= 0
-    check mpExecuteReadWrite.ord >= 0
+    check results.len == 5

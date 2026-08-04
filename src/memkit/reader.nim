@@ -52,7 +52,6 @@ proc readOf*[T](mb: MemBlock, offset: int = 0): T {.inline.} =
   checkMb(mb, offset + sizeof(T))
   readOf[T](mb.data, offset)
 
-# 读取字节序列
 proc readBytes*(address: pointer, size: int, offset: int = 0): seq[byte] =
   checkAddr(address)
   if size <= 0: return @[]
@@ -66,7 +65,6 @@ proc readBytes*(mb: MemBlock, size: int, offset: int = 0): seq[byte] {.inline.} 
   checkMb(mb, offset + size)
   readBytes(mb.data, size, offset)
 
-# 读取数组
 proc readArray*[T](address: pointer, count: int, offset: int = 0): seq[T] =
   checkAddr(address)
   if count <= 0: return @[]
@@ -78,7 +76,6 @@ proc readArray*[T](mb: MemBlock, count: int, offset: int = 0): seq[T] {.inline.}
   checkMb(mb, offset + sizeof(T) * count)
   readArray[T](mb.data, count, offset)
 
-# 读取 C 字符串
 proc readCString*(address: pointer, maxLen: int = 4096, offset: int = 0): string =
   checkAddr(address)
   let p = cast[ptr UncheckedArray[byte]](cast[pointer](cast[uint](address) + uint(offset)))
@@ -92,7 +89,6 @@ proc readCString*(mb: MemBlock, maxLen: int = 4096, offset: int = 0): string {.i
   checkMb(mb, offset + 1)
   readCString(mb.data, maxLen, offset)
 
-# 读取定长字符串
 proc readString*(address: pointer, length: int, offset: int = 0): string =
   checkAddr(address)
   if length <= 0: return ""
