@@ -9,6 +9,3 @@ srcDir        = "src"
 # Dependencies
 
 requires "nim >= 1.6.0"
-
-# Repo URL for nimble publish
-url = "https://github.com/nimamasl114514/memkit"
