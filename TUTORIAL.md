@@ -1,0 +1,515 @@
+# memkit 教程
+
+> memkit 是一个简单易用的 Nim 内存操作库，提供读写、分配、搜索、保护、区域查询等全套功能。
+
+## 目录
+
+1. [安装](#1-安装)
+2. [核心概念](#2-核心概念)
+3. [MemBlock 自动管理](#3-memblock-自动管理)
+4. [内存读写](#4-内存读写)
+5. [偏移操作](#5-偏移操作)
+6. [memCast 零拷贝](#6-memcast-零拷贝)
+7. [字节与字符串操作](#7-字节与字符串操作)
+8. [内存搜索](#8-内存搜索)
+9. [内存保护](#9-内存保护)
+10. [内存区域查询](#10-内存区域查询)
+11. [手动分配与释放](#11-手动分配与释放)
+12. [模板速查](#12-模板速查)
+13. [完整示例](#13-完整示例)
+
+---
+
+## 1. 安装
+
+```bash
+nimble install memkit
+```
+
+在 Nim 文件中导入：
+
+```nim
+import memkit
+```
+
+---
+
+## 2. 核心概念
+
+memkit 围绕三个核心概念设计：
+
+| 概念 | 说明 |
+|------|------|
+| **MemBlock** | 自动管理的内存块，离开作用域自动释放 |
+| **pointer / uint** | 直接操作裸地址，适合与 C 交互 |
+| **模板** | `withMem`、`withProtection`、`memCast` 提供优雅的 RAII |
+
+所有读写函数都接受三种参数类型：`pointer`、`uint`、`MemBlock`，并支持可选的 `offset` 参数。
+
+---
+
+## 3. MemBlock 自动管理
+
+MemBlock 是 `object` 类型，通过 `=destroy` 钩子实现自动释放：
+
+```nim
+# 方式一：withMem 模板（推荐）
+withMem(256, true, mem):
+  # mem 是 var MemBlock，自动分配 256 字节并清零
+  mem[0] = 0x42'u8
+  echo mem[0]  # 66
+# 离开 block 后自动释放，无需手动 free
+
+# 方式二：直接创建
+var mb = newMemBlock(128, true)
+mb[0] = 0xFF'u8
+echo mb.len  # 128
+# mb 离开作用域后自动释放
+```
+
+**withMem 两种形式：**
+
+```nim
+# 形式一：默认清零
+withMem(64, true, mem):
+  echo mem.size  # 64
+
+# 形式二：指定是否清零
+withMem(64, false, mem):
+  echo mem.size  # 64（内容未初始化）
+```
+
+**MemBlock 索引访问：**
+
+```nim
+withMem(100, true, mem):
+  mem[0] = 0x01'u8   # 写入
+  mem[99] = 0xFF'u8
+  echo mem[0]        # 1（读取）
+  echo mem[99]       # 255
+  # 越界访问会抛出 MemAccessError
+```
+
+**深拷贝：**
+
+```nim
+var a = newMemBlock(32, true)
+a[0] = 0xAB'u8
+
+var b = a        # 赋值触发深拷贝，两者独立
+b[0] = 0xCD'u8
+echo a[0]  # 0xAB（原件不变）
+echo b[0]  # 0xCD
+
+var c = a.dup()  # 显式深拷贝
+```
+
+---
+
+## 4. 内存读写
+
+memkit 为每种基本类型生成了读写函数：
+
+```nim
+withMem(128, true, mem):
+  # 整数
+  writeInt8(mem, -1'i8)
+  writeInt16(mem, 1000'i16, 2)     # offset=2
+  writeInt32(mem, 100000'i32, 4)
+  writeInt64(mem, 9999999'i64, 8)
+
+  # 无符号整数
+  writeUint8(mem, 200'u8, 16)
+  writeUint16(mem, 60000'u16, 18)
+
+  # 浮点
+  writeFloat32(mem, 3.14'f32, 20)
+  writeFloat64(mem, 2.718'f64, 24)
+
+  # 布尔与字符
+  writeBool(mem, true, 32)
+  writeChar(mem, 'A', 33)
+
+  # 读取
+  echo readInt8(mem)           # -1
+  echo readInt32(mem, 4)       # 100000
+  echo readFloat64(mem, 24)    # 2.718
+  echo readBool(mem, 32)       # true
+```
+
+**泛型读写：**
+
+```nim
+withMem(64, true, mem):
+  writeOf(mem, 123456789'i64, 0)
+  echo readOf[int64](mem, 0)  # 123456789
+
+  writeOf(mem, 3.14'f32, 8)
+  echo readOf[float32](mem, 8)  # 3.14
+```
+
+---
+
+## 5. 偏移操作
+
+所有读写函数都支持 `offset` 参数，无需手动计算指针：
+
+```nim
+withMem(64, true, mem):
+  # 在不同偏移写入数据
+  writeInt32(mem, 0x12345678'i32, 0)
+  writeInt32(mem, 0xDEADBEEF'i32, 4)
+  writeInt32(mem, 0xCAFEBABE'i32, 8)
+
+  # 读取
+  echo readUint32(mem, 0)  # 0x12345678
+  echo readUint32(mem, 4)  # 0xDEADBEEF
+  echo readUint32(mem, 8)  # 0xCAFEBABE
+```
+
+同样支持 `pointer` 和 `uint` 地址：
+
+```nim
+let p = allocMemZeroed(64)
+let addr = cast[uint](p)
+
+writeInt32(addr, 42'i32, 0)        # uint + offset
+writeInt32(addr, 99'i32, 4)
+
+echo readInt32(p, 0)               # pointer + offset
+echo readInt32(addr, 4)            # uint + offset
+
+freeMem(p)
+```
+
+---
+
+## 6. memCast 零拷贝
+
+`memCast` 模板将内存直接重解释为 `ptr T`，无需拷贝：
+
+```nim
+withMem(64, true, mem):
+  # 将偏移 0 处的内存当作 int32 指针
+  let p = memCast[int32](mem.data, 0)
+  p[] = 999                        # 直接写入
+  echo readInt32(mem)              # 999（读出来一致）
+
+  # 当作 float64 指针
+  let pf = memCast[float64](mem.data, 8)
+  pf[] = 3.14159
+  echo readFloat64(mem, 8)         # 3.14159
+```
+
+适用于需要频繁读写同一位置的场景，避免每次都调用 `copyMem`。
+
+---
+
+## 7. 字节与字符串操作
+
+**字节序列：**
+
+```nim
+withMem(64, true, mem):
+  writeBytes(mem, [byte 0x01, 0x02, 0x03, 0xFF, 0xAA])
+  echo readBytes(mem, 5)  # @[1, 2, 3, 255, 170]
+
+  # 带偏移
+  writeBytes(mem, [byte 0xBB, 0xCC], 10)
+  echo readBytes(mem, 2, 10)  # @[187, 204]
+```
+
+**C 字符串（以 \0 结尾）：**
+
+```nim
+withMem(64, true, mem):
+  writeCString(mem, "Hello, World!")
+  echo readCString(mem)  # "Hello, World!"
+```
+
+**定长字符串：**
+
+```nim
+withMem(64, true, mem):
+  writeString(mem, "Nim")
+  echo readString(mem, 3)  # "Nim"
+```
+
+**填充与清零：**
+
+```nim
+withMem(64, true, mem):
+  fill(mem, 32, 0xAB'u8)      # 用 0xAB 填充前 32 字节
+  fill(mem, 32, 0xCD'u8, 32)  # 用 0xCD 填充后 32 字节
+  echo mem[0]   # 0xAB
+  echo mem[32]  # 0xCD
+
+  zero(mem, 16)                # 清零前 16 字节
+  echo mem[0]   # 0
+```
+
+**拷贝与比较：**
+
+```nim
+withMem(32, true, src):
+  withMem(32, true, dst):
+    for i in 0..<32: src[i] = byte(i)
+    copyTo(src, dst, 32)
+    echo equals(src.data, dst.data, 32)  # true
+
+    dst[0] = 0xFF
+    echo equals(src.data, dst.data, 32)  # false
+```
+
+**十六进制转储：**
+
+```nim
+withMem(64, true, mem):
+  for i in 0..<64: mem[i] = byte(i)
+  echo hexDump(mem)
+# 输出:
+# 0x000001A2B3C40000  00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F
+# 0x000001A2B3C40010  10 11 12 13 14 15 16 17  18 19 1A 1B 1C 1D 1E 1F
+# ...
+```
+
+---
+
+## 8. 内存搜索
+
+**字节模式搜索：**
+
+```nim
+withMem(256, true, mem):
+  for i in 0..<256: mem[i] = byte(i)
+
+  let results = scanBytes(mem, [byte 50, 51, 52])
+  echo results  # @[ScanResult(addr=0x..., offset=50)]
+```
+
+**通配符搜索：**
+
+`??` 匹配任意字节：
+
+```nim
+withMem(256, true, mem):
+  for i in 0..<256: mem[i] = byte(i)
+
+  let results = scanPattern(mem, "32 33 ?? 35")
+  echo results  # offset=50
+```
+
+**按值搜索：**
+
+```nim
+withMem(256, true, mem):
+  for i in 0..<256: mem[i] = byte(i)
+
+  let r = scanValue(mem, 100'u8)
+  echo r[0].offset  # 100
+
+  # 也可以搜索 int32 等多字节类型
+  writeInt32(mem, 0x12345678'i32, 10)
+  let r2 = scanValue(mem, 0x12345678'i32)
+  echo r2[0].offset  # 10
+```
+
+**搜索配置：**
+
+```nim
+let cfg = ScanConfig(
+  startOffset: 10,    # 从偏移 10 开始
+  maxResults: 5,      # 最多返回 5 个
+  alignment: 4        # 4 字节对齐
+)
+let results = scanBytes(mem, pattern, cfg)
+```
+
+**只取第一个匹配：**
+
+```nim
+let p = scanFirst(mem.data, mem.size, [byte 100, 101])
+if p != nil:
+  echo "found at offset: ", cast[uint](p) - cast[uint](mem.data)
+```
+
+---
+
+## 9. 内存保护
+
+**基本用法：**
+
+```nim
+withMem(4096, true, mem):
+  # 修改为只读
+  let oldProt = setProtection(mem, mpReadOnly)
+  # 此时写入会触发段错误
+
+  # 恢复原保护属性
+  restoreProtection(mem, oldProt)
+  mem[0] = 0x42'u8  # 现在可以写入了
+```
+
+**withProtection 模板（推荐）：**
+
+```nim
+withMem(4096, true, mem):
+  withProtection(mem, mpExecuteReadWrite):
+    mem[0] = 0xC3'u8  # 写入 x86 ret 指令
+    # 此区域内内存可执行+可读写
+  # 离开 block 后自动恢复，即使抛异常也能恢复
+```
+
+**保护属性枚举：**
+
+| 值 | 说明 |
+|----|------|
+| `mpNoAccess` | 不可访问 |
+| `mpReadOnly` | 只读 |
+| `mpReadWrite` | 读写 |
+| `mpExecute` | 可执行 |
+| `mpExecuteRead` | 可执行+读 |
+| `mpExecuteReadWrite` | 可执行+读写 |
+
+**便捷函数：**
+
+```nim
+let oldProt = makeWritable(addr, size)   # 设为可写
+makeExecutable(addr, size)               # 设为可执行
+restoreProtection(addr, size, oldProt)   # 恢复
+```
+
+---
+
+## 10. 内存区域查询
+
+查询进程自身的内存映射信息：
+
+```nim
+# 查询某个地址所在的内存区域
+var stackVar = 42
+let info = queryRegion(stackVar.addr)
+echo info
+# MemRegion(base=0x..., size=4096, RW-, (none))
+
+# 查询所有内存区域
+for r in queryAllRegions():
+  echo r
+
+# 过滤查询
+let readable = queryReadableRegions()
+let writable = queryWritableRegions()
+let executable = queryExecutableRegions()
+
+# 检查地址是否在区域内
+if info.contains(stackVar.addr):
+  echo "在区域内"
+```
+
+**MemRegionInfo 字段：**
+
+| 字段 | 说明 |
+|------|------|
+| `base` | 基地址 |
+| `size` | 区域大小 |
+| `readable` | 可读 |
+| `writable` | 可写 |
+| `executable` | 可执行 |
+| `shared` | 是否共享 |
+| `label` | 标签（模块路径等） |
+
+---
+
+## 11. 手动分配与释放
+
+当不适合用 `withMem` 时，可以手动分配：
+
+```nim
+# 分配（不清零）
+let p1 = allocMem(64)
+
+# 分配并清零
+let p2 = allocMemZeroed(64)
+
+# 分配并填充
+let p3 = allocAndFill(32, 0xAB'u8)
+
+# 分配并拷贝
+let srcData = @[byte 1, 2, 3, 4]
+let p4 = allocAndCopy(srcData[0].unsafeAddr, 4)
+
+# 分配数组
+let arr = allocArray[int32](10)
+arr[0] = 42
+echo arr[0]  # 42
+
+# 重新分配
+let p5 = reallocMem(p1, 128)
+
+# 释放
+freeMem(p2)
+freeMem(p3)
+freeMem(p4)
+freeMem(p5)
+freeMem(arr)
+```
+
+> 注意：手动分配的内存必须手动释放。推荐优先使用 `withMem` 或 `MemBlock`。
+
+---
+
+## 12. 模板速查
+
+| 模板 | 用法 | 说明 |
+|------|------|------|
+| `withMem` | `withMem(size, true, mem): body` | 自动分配+释放 |
+| `withProtection` | `withProtection(mem, prot): body` | RAII 保护，异常安全 |
+| `memCast` | `memCast[T](addr, offset)` | 零拷贝类型重解释 |
+| `defineReader` | `defineReader(T, name)` | 生成读取函数三重载 |
+| `defineWriter` | `defineWriter(T, name)` | 生成写入函数三重载 |
+
+---
+
+## 13. 完整示例
+
+```nim
+import memkit
+
+# 1. 创建一个结构化的内存布局
+withMem(256, true, mem):
+  # 写入头部：魔数 + 版本
+  writeUint32(mem, 0xDEADBEEF'u32, 0)
+  writeUint16(mem, 1'u16, 4)
+
+  # 写入数据区：3 个 int32
+  writeInt32(mem, 100'i32, 8)
+  writeInt32(mem, 200'i32, 12)
+  writeInt32(mem, 300'i32, 16)
+
+  # 写入尾部校验
+  writeUint32(mem, 0xCAFEBABE'u32, 20)
+
+  # 读取验证
+  echo "magic: 0x", toHex(readUint32(mem, 0))
+  echo "version: ", readUint16(mem, 4)
+  echo "data: ", readInt32(mem, 8), ", ", readInt32(mem, 12), ", ", readInt32(mem, 16)
+  echo "checksum: 0x", toHex(readUint32(mem, 20))
+
+  # 搜索魔数
+  let results = scanValue(mem, 0xDEADBEEF'u32)
+  echo "magic found at offset: ", results[0].offset
+
+  # 十六进制转储
+  echo hexDump(mem, 32)
+```
+
+---
+
+## 异常类型
+
+| 异常 | 触发场景 |
+|------|----------|
+| `MemError` | 基类 |
+| `MemAccessError` | nil 指针、越界访问 |
+| `MemAllocError` | 分配失败、释放 nil |
+| `MemProtectError` | 保护属性修改失败 |
