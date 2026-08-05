@@ -12,22 +12,30 @@
 ### Features
 
 - **Read/Write** — typed procs for int8-64, uint8-64, float32/64, bool, char, string
+- **Endianness** — `readInt32BE`/`readInt32LE`/`writeInt32BE`/`writeInt32LE` etc. for cross-platform binary parsing
+- **Wide strings** — `readWString` for UTF-16LE (Windows API strings)
 - **Offset support** — every read/write function accepts `offset = 0`
 - **MemBlock** — auto-free via `=destroy`, no manual `free()` needed
+- **MemSlice** — non-owning view into a MemBlock's region
+- **Aligned alloc** — `allocAligned`/`newMemBlockAligned` for SIMD (16/32-byte alignment)
+- **Resize** — `resizeMemBlock` to grow/shrink with data preservation
+- **Bit operations** — `readBit`/`writeBit`/`readBits`/`writeBits`/`BitField` for bit-level access
 - **Templates** — `withMem`, `withProtection`, `memCast`, `withHook` for ergonomic RAII
 - **Code generation** — `defineReader`/`defineWriter` templates eliminate boilerplate
-- **Memory search** — byte patterns, wildcard patterns (`"AA BB ?? CC"`), typed value search
+- **Memory search** — byte patterns, wildcard patterns (`"AA BB ?? CC"`), typed value search, masked search
 - **Memory protection** — cross-platform `VirtualProtect` / `mprotect` with `withProtection` RAII
 - **Region query** — inspect process memory maps (Windows + POSIX)
 - **Hex dump** — readable memory dumps
 - **Pointer chains** — multi-level pointer resolution (`base + [off1, off2, ...]`)
-- **Memory streams** — cursor-based sequential read/write for binary parsing
+- **Memory streams** — cursor-based sequential read/write for binary parsing, with alignment and endian support
 - **Snapshots** — take memory snapshots and diff to find changes
 - **Module enumeration** — list/find loaded modules (DLL/SO)
 - **Inline hooks** — detour function calls with trampoline support
 - **Cross-process** — remote read/write/scan (Windows + Linux)
 - **Cross-platform** — Windows and Linux fully supported; macOS compiles but remote ops raise at runtime
-- **Tested** — 80+ unit tests covering edge cases and error paths, all passing on Nim 2.2.x
+- **Zero-allocation** — `scanFirst*` series returns `pointer` directly, no `seq` allocation; `scanValue` uses stack buffer
+- **Optimized I/O** — small types use direct pointer dereference instead of `copyMem`; `readCString` pre-scans length before allocating
+- **Tested** — 184 unit tests, 330+ assertions, all passing on Nim 2.2.x
 
 ### Install
 
@@ -121,6 +129,7 @@ writeString(addr, str, offset = 0)
 writeOf[T](addr, value, offset = 0)
 fill(addr, size, value = 0, offset = 0)
 zero(addr, size, offset = 0)
+fillPattern(addr, size, pattern, offset = 0)  # block-copy accelerated pattern fill
 copyTo(src, dst, size, srcOffset = 0, dstOffset = 0)
 moveTo(src, dst, size, srcOffset = 0, dstOffset = 0)
 compare(a, b, size, aOffset = 0, bOffset = 0)
@@ -240,11 +249,16 @@ mem.free()   # manual free (usually not needed)
 #### Scanner
 
 ```nim
-scanBytes(base, size, pattern, config)
-scanPattern(base, size, "AA BB ?? CC", config)
-scanValue[T](base, size, value, config)
-scanFirst(base, size, pattern)
-scanFirstPattern(base, size, patternStr)
+scanBytes(base, size, pattern, config)          # -> seq[ScanResult]
+scanPattern(base, size, "AA BB ?? CC", config)  # -> seq[ScanResult]
+scanValue[T](base, size, value, config)         # -> seq[ScanResult] (stack buffer, zero-alloc)
+scanMasked(base, size, pattern, config)         # -> seq[ScanResult] (masked search)
+
+# Zero-allocation API (returns pointer, no seq)
+scanFirst(base, size, pattern)                  # -> pointer
+scanFirstPattern(base, size, patternStr)        # -> pointer
+scanFirstValue[T](base, size, value)            # -> pointer
+scanFirstMasked(base, size, pattern)            # -> pointer
 ```
 
 #### Protection
@@ -267,32 +281,48 @@ queryWritableRegions()
 queryExecutableRegions()
 ```
 
+### Performance
+
+memkit v3.2 introduces zero-allocation patterns for high-frequency scenarios:
+
+| Optimization | Description |
+|-------------|-------------|
+| **`scanFirst*` zero-alloc** | Returns `pointer` directly, no `seq[ScanResult]` construction |
+| **`scanValue` stack buffer** | Uses 64-byte stack `array` instead of heap `seq` for pattern conversion |
+| **Direct pointer read/write** | 1/2/4/8-byte types use `cast[ptr T][]` instead of `copyMem` |
+| **`readCString` pre-scan** | Scans length first, then allocates once (avoids per-char `realloc`) |
+| **`hexDump` no `strformat`** | Uses `toHex` + manual `add`, avoids per-byte `fmt` macro overhead |
+| **`fillPattern` block copy** | Fills full pattern blocks via `copyMem`, then handles remainder |
+| **`flipBits` byte-level XOR** | Bulk `xor 0xFF` on full bytes, mask only on first/last byte |
+
 ### Project Structure
 
 ```
 memkit/
 ├── memkit.nimble
 ├── src/memkit/
-│   ├── common.nim      # types, MemBlock, memCast
-│   ├── reader.nim      # defineReader template + read functions
-│   ├── writer.nim      # defineWriter template + write functions
-│   ├── allocator.nim   # allocation, withMem template
-│   ├── scanner.nim     # memory search
+│   ├── common.nim      # types, MemBlock, MemSlice, memCast, endian swap
+│   ├── reader.nim      # defineReader + read functions + endian reads + readWString
+│   ├── writer.nim      # defineWriter + write functions + endian writes + fillPattern
+│   ├── allocator.nim   # allocation, withMem, aligned alloc, resize
+│   ├── scanner.nim     # memory search + masked search + zero-alloc scanFirst*
 │   ├── protect.nim     # memory protection, withProtection template
 │   ├── region.nim      # region query
 │   ├── pointer.nim     # multi-level pointer chains
-│   ├── stream.nim      # cursor-based memory stream
+│   ├── stream.nim      # cursor-based memory stream + endian + align
 │   ├── snapshot.nim    # memory snapshots and diffing
 │   ├── module.nim      # module enumeration
 │   ├── hook.nim        # inline hooks (detours)
 │   ├── external.nim    # cross-process operations (Windows + Linux)
+│   ├── membit.nim      # bit-level read/write (readBit, writeBits, BitField, flipBits)
 │   └── memkit.nim      # main module
 ├── tests/
-│   └── test_all.nim    # 80+ unit tests
+│   └── test_all.nim    # 184 unit tests, 330+ assertions
 ├── examples/
 │   ├── demo.nim        # basic demo
 │   ├── advanced.nim    # v3.0 features demo
 │   └── calc_hack.nim   # Windows Calculator memory hack demo
+├── CHANGELOG.md
 ├── LICENSE
 └── README.md
 ```
@@ -326,22 +356,30 @@ nim c --os:linux --cpu:amd64 --path:src tests/test_all.nim
 ### 特性
 
 - **内存读写** — 支持 int8-64、uint8-64、float32/64、bool、char、string 等类型
+- **字节序支持** — `readInt32BE`/`readInt32LE`/`writeInt32BE`/`writeInt32LE` 等, 用于跨平台二进制解析
+- **宽字符串** — `readWString` 读取 UTF-16LE 字符串 (Windows API 常用)
 - **偏移参数** — 所有读写函数原生支持 `offset = 0`
 - **MemBlock** — 通过 `=destroy` 自动释放，无需手动 `free()`
+- **MemSlice** — 非拥有式内存切片, 共享父 MemBlock 的底层内存
+- **对齐分配** — `allocAligned`/`newMemBlockAligned` 支持 16/32 字节对齐 (SIMD 友好)
+- **动态调整** — `resizeMemBlock` 支持扩容/缩容, 保留原有数据
+- **位操作** — `readBit`/`writeBit`/`readBits`/`writeBits`/`BitField` 位级读写
 - **模板** — `withMem`、`withProtection`、`memCast`、`withHook` 实现优雅的 RAII
 - **代码生成** — `defineReader`/`defineWriter` 模板自动消除样板代码
-- **内存搜索** — 字节模式搜索、通配符模式 (`"AA BB ?? CC"`)、类型化值搜索
+- **内存搜索** — 字节模式、通配符、类型值搜索、掩码搜索
 - **内存保护** — 跨平台 `VirtualProtect` / `mprotect`，`withProtection` 实现 RAII
 - **区域查询** — 查询进程内存映射信息 (Windows + POSIX)
 - **十六进制转储** — 生成可读的 hex dump
 - **指针链** — 多级指针解析 (`base + [off1, off2, ...]`)
-- **内存流** — 游标式顺序读写，适合解析二进制数据
+- **内存流** — 游标式顺序读写, 支持对齐和字节序, 适合解析二进制数据
 - **内存快照** — 拍摄快照并比较差异，"未知初始值"搜索法
 - **模块枚举** — 列出/查找已加载模块 (DLL/SO)
 - **内联钩子** — 函数劫持 (detour)，支持 trampoline 调用原函数
 - **跨进程** — 远程读写/搜索 (Windows + Linux)
 - **跨平台** — Windows 和 Linux 完整支持；macOS 可编译但远程操作运行时 raise
-- **经过测试** — 80+ 个单元测试覆盖边界条件和错误路径，在 Nim 2.2.x 上全部通过
+- **零分配优化** — `scanFirst*` 系列直接返回 `pointer`，不构造 `seq`；`scanValue` 使用栈缓冲区
+- **I/O 优化** — 小类型使用直接指针解引用替代 `copyMem`；`readCString` 先扫描长度再分配
+- **经过测试** — 184 个单元测试，330+ 个断言，在 Nim 2.2.x 上全部通过
 
 ### 安装
 
@@ -435,6 +473,7 @@ writeString(addr, str, offset = 0)
 writeOf[T](addr, value, offset = 0)
 fill(addr, size, value = 0, offset = 0)
 zero(addr, size, offset = 0)
+fillPattern(addr, size, pattern, offset = 0)  # block-copy accelerated pattern fill
 copyTo(src, dst, size, srcOffset = 0, dstOffset = 0)
 moveTo(src, dst, size, srcOffset = 0, dstOffset = 0)
 compare(a, b, size, aOffset = 0, bOffset = 0)
@@ -554,11 +593,16 @@ mem.free()   # 手动释放 (通常不需要, =destroy 会自动处理)
 #### 搜索
 
 ```nim
-scanBytes(base, size, pattern, config)
-scanPattern(base, size, "AA BB ?? CC", config)
-scanValue[T](base, size, value, config)
-scanFirst(base, size, pattern)
-scanFirstPattern(base, size, patternStr)
+scanBytes(base, size, pattern, config)          # -> seq[ScanResult]
+scanPattern(base, size, "AA BB ?? CC", config)  # -> seq[ScanResult]
+scanValue[T](base, size, value, config)         # -> seq[ScanResult] (栈缓冲区, 零堆分配)
+scanMasked(base, size, pattern, config)         # -> seq[ScanResult] (掩码搜索)
+
+# 零分配 API (返回 pointer, 不构建 seq)
+scanFirst(base, size, pattern)                  # -> pointer
+scanFirstPattern(base, size, patternStr)        # -> pointer
+scanFirstValue[T](base, size, value)            # -> pointer
+scanFirstMasked(base, size, pattern)            # -> pointer
 ```
 
 #### 保护
@@ -581,32 +625,48 @@ queryWritableRegions()
 queryExecutableRegions()
 ```
 
+### 性能优化
+
+memkit v3.2 引入零分配模式，适用于高频搜索和读取场景:
+
+| 优化项 | 说明 |
+|--------|------|
+| **`scanFirst*` 零分配** | 直接返回 `pointer`，不构造 `seq[ScanResult]` |
+| **`scanValue` 栈缓冲区** | 使用 64 字节栈 `array` 替代堆 `seq` 进行模式转换 |
+| **直接指针读写** | 1/2/4/8 字节类型使用 `cast[ptr T][]` 替代 `copyMem` |
+| **`readCString` 预扫描** | 先遍历计算长度，再一次性分配 (避免逐字符 `realloc`) |
+| **`hexDump` 移除 `strformat`** | 使用 `toHex` + 手动 `add`，避免每字节 `fmt` 宏开销 |
+| **`fillPattern` 块拷贝** | 用完整模式块 `copyMem` 批量填充，再处理尾部余数 |
+| **`flipBits` 字节级 XOR** | 中间完整字节 `xor 0xFF` 批量翻转，首尾用掩码处理 |
+
 ### 项目结构
 
 ```
 memkit/
 ├── memkit.nimble
 ├── src/memkit/
-│   ├── common.nim      # 类型定义, MemBlock, memCast
-│   ├── reader.nim      # defineReader 模板 + 读取函数
-│   ├── writer.nim      # defineWriter 模板 + 写入函数
-│   ├── allocator.nim   # 内存分配, withMem 模板
-│   ├── scanner.nim     # 内存搜索
+│   ├── common.nim      # 类型定义, MemBlock, MemSlice, memCast, 字节序交换
+│   ├── reader.nim      # defineReader + 读取函数 + 字节序读取 + readWString
+│   ├── writer.nim      # defineWriter + 写入函数 + 字节序写入 + fillPattern
+│   ├── allocator.nim   # 内存分配, withMem, 对齐分配, resize
+│   ├── scanner.nim     # 内存搜索 + 掩码搜索 + 零分配 scanFirst*
 │   ├── protect.nim     # 内存保护, withProtection 模板
 │   ├── region.nim      # 区域查询
 │   ├── pointer.nim     # 多级指针链
-│   ├── stream.nim      # 游标式内存流
+│   ├── stream.nim      # 游标式内存流 + 字节序 + 对齐
 │   ├── snapshot.nim    # 内存快照与差异比较
 │   ├── module.nim      # 模块枚举
 │   ├── hook.nim        # 内联钩子 (detour)
 │   ├── external.nim    # 跨进程操作 (Windows + Linux)
+│   ├── membit.nim      # 位级读写 (readBit, writeBits, BitField, flipBits)
 │   └── memkit.nim      # 主模块
 ├── tests/
-│   └── test_all.nim    # 80+ 个单元测试
+│   └── test_all.nim    # 184 个单元测试, 330+ 个断言
 ├── examples/
 │   ├── demo.nim        # 基础演示
 │   ├── advanced.nim    # v3.0 新功能演示
 │   └── calc_hack.nim   # Windows 计算器内存修改实战
+├── CHANGELOG.md
 ├── LICENSE
 └── README.md
 ```

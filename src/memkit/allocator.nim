@@ -2,7 +2,6 @@
 import std/strformat
 import memkit/common
 
-# 手动分配
 proc allocMem*(size: int): pointer =
   if size <= 0: raise newException(MemAllocError, "invalid size: " & $size)
   result = alloc(size)
@@ -24,7 +23,6 @@ proc reallocMem*(p: pointer, newSize: int): pointer =
   result = realloc(p, newSize)
   if result == nil: raise newException(MemAllocError, "realloc failed: " & $newSize & " bytes")
 
-# 手动释放
 proc freeMem*(p: pointer) =
   if p == nil: raise newException(MemAllocError, "cannot free nil pointer")
   dealloc(p)
@@ -48,9 +46,6 @@ proc allocString*(s: string): pointer =
     copyMem(result, s[0].unsafeAddr, s.len)
   (cast[ptr byte](cast[uint](result) + uint(s.len)))[] = 0'u8
 
-# ---- MemBlock ----
-
-# 创建 MemBlock
 proc newMemBlock*(size: int, zeroed: bool = false): MemBlock =
   result.size = size
   if zeroed:
@@ -58,7 +53,6 @@ proc newMemBlock*(size: int, zeroed: bool = false): MemBlock =
   else:
     result.data = allocMem(size)
 
-# 字节索引访问
 proc `[]`*(mb: MemBlock, index: int): byte {.inline.} =
   if mb.data == nil: raise newException(MemAccessError, "MemBlock is freed")
   if index < 0 or index >= mb.size:
@@ -102,3 +96,75 @@ template withMem*(size: int, zeroed: bool, mbName: untyped, body: untyped) =
   block:
     var mbName = newMemBlock(size, zeroed)
     body
+
+# ---- 对齐分配 ----
+
+when defined(windows):
+  proc alignedMalloc(size: int, alignment: int): pointer {.
+    cdecl, dynlib: "msvcrt", importc: "_aligned_malloc".}
+  proc alignedFree(p: pointer) {.
+    cdecl, dynlib: "msvcrt", importc: "_aligned_free".}
+
+  proc allocAligned*(size: int, alignment: int = 16): pointer =
+    ## 分配对齐的内存块 (默认 16 字节对齐, 适合 SIMD)
+    if size <= 0: raise newException(MemAllocError, "invalid size: " & $size)
+    if alignment <= 0: raise newException(MemAllocError, "invalid alignment: " & $alignment)
+    result = alignedMalloc(size, alignment)
+    if result == nil: raise newException(MemAllocError, "aligned alloc failed: " & $size & " bytes")
+
+  proc freeAligned*(p: pointer) =
+    ## 释放对齐分配的内存
+    if p != nil: alignedFree(p)
+
+elif defined(posix):
+  proc cPosixMemalign(memptr: ptr pointer, alignment: int, size: int): cint {.
+    importc: "posix_memalign", header: "<stdlib.h>".}
+  proc cFree(p: pointer) {.
+    importc: "free", header: "<stdlib.h>".}
+
+  proc allocAligned*(size: int, alignment: int = 16): pointer =
+    ## 分配对齐的内存块 (默认 16 字节对齐, 适合 SIMD)
+    if size <= 0: raise newException(MemAllocError, "invalid size: " & $size)
+    if alignment <= 0: raise newException(MemAllocError, "invalid alignment: " & $alignment)
+    var p: pointer = nil
+    if cPosixMemalign(addr p, alignment, size) != 0:
+      raise newException(MemAllocError, "posix_memalign failed: " & $size & " bytes")
+    result = p
+
+  proc freeAligned*(p: pointer) =
+    if p != nil: cFree(p)
+
+else:
+  proc allocAligned*(size: int, alignment: int = 16): pointer =
+    if size <= 0: raise newException(MemAllocError, "invalid size: " & $size)
+    result = alloc(size)
+    if result == nil: raise newException(MemAllocError, "alloc failed: " & $size & " bytes")
+
+  proc freeAligned*(p: pointer) =
+    if p != nil: dealloc(p)
+
+proc allocAlignedZeroed*(size: int, alignment: int = 16): pointer =
+  ## 分配对齐的清零内存块
+  result = allocAligned(size, alignment)
+  zeroMem(result, size)
+
+proc newMemBlockAligned*(size: int, alignment: int = 16, zeroed: bool = true): MemBlock =
+  ## 创建对齐的 MemBlock
+  ## 注意: 必须手动调用 freeAligned(mb.data) 释放, =destroy 无法正确释放对齐内存
+  result.size = size
+  result.data = if zeroed: allocAlignedZeroed(size, alignment) else: allocAligned(size, alignment)
+
+# ---- MemBlock resize ----
+
+proc resizeMemBlock*(mb: var MemBlock, newSize: int, zeroed: bool = false) =
+  ## 调整 MemBlock 大小 (保留原有数据, 新增部分可选清零)
+  if mb.data == nil: raise newException(MemAccessError, "MemBlock is freed")
+  if newSize <= 0: raise newException(MemAllocError, "invalid size: " & $newSize)
+  if newSize == mb.size: return
+  let oldSize = mb.size
+  let newPtr = realloc(mb.data, newSize)
+  if newPtr == nil: raise newException(MemAllocError, "resize failed: " & $newSize & " bytes")
+  if zeroed and newSize > oldSize:
+    zeroMem(cast[pointer](cast[uint](newPtr) + uint(oldSize)), newSize - oldSize)
+  mb.data = newPtr
+  mb.size = newSize

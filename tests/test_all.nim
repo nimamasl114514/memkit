@@ -2,6 +2,7 @@
 import unittest
 import memkit
 import memkit/common
+import memkit/membit
 import std/strutils
 
 suite "MemBlock":
@@ -866,3 +867,509 @@ suite "Pattern Parsing":
     var mem = newMemBlock(8, true)
     let results = scanPattern(mem, "?? ?? ?? ??")
     check results.len == 5
+
+# ==================== v3.1 新功能测试 ====================
+
+suite "Endian Swap":
+  test "swapBytes16":
+    check swapBytes16(0x1234'u16) == 0x3412
+    check swapBytes16(0xFF00'u16) == 0x00FF
+    check swapBytes16(0x0000'u16) == 0x0000
+
+  test "swapBytes32":
+    check swapBytes32(0x12345678'u32) == 0x78563412'u32
+    check swapBytes32(0x000000FF'u32) == 0xFF000000'u32
+
+  test "swapBytes64":
+    check swapBytes64(0x0102030405060708'u64) == 0x0807060504030201'u64
+
+  test "toEndian/fromEndian roundtrip":
+    let v32 = 0xDEADBEEF'u32
+    check fromEndian32(toEndian32(v32, BigEndian), BigEndian) == v32
+    check fromEndian32(toEndian32(v32, LittleEndian), LittleEndian) == v32
+
+suite "Endian Reader":
+  test "readInt32BE":
+    var mem = newMemBlock(16, true)
+    # 0x0000002A in big-endian = 00 00 00 2A
+    mem[0] = 0x00; mem[1] = 0x00; mem[2] = 0x00; mem[3] = 0x2A
+    check readInt32BE(mem) == 42
+
+  test "readInt32LE":
+    var mem = newMemBlock(16, true)
+    # 0x0000002A in little-endian = 2A 00 00 00
+    mem[0] = 0x2A; mem[1] = 0x00; mem[2] = 0x00; mem[3] = 0x00
+    check readInt32LE(mem) == 42
+
+  test "readUint16BE":
+    var mem = newMemBlock(8, true)
+    mem[0] = 0x12; mem[1] = 0x34
+    check readUint16BE(mem) == 0x1234
+
+  test "readUint16LE":
+    var mem = newMemBlock(8, true)
+    mem[0] = 0x34; mem[1] = 0x12
+    check readUint16LE(mem) == 0x1234
+
+  test "readFloat32BE":
+    var mem = newMemBlock(8, true)
+    # 1.0f in big-endian = 3F 80 00 00
+    mem[0] = 0x3F; mem[1] = 0x80; mem[2] = 0x00; mem[3] = 0x00
+    check readFloat32BE(mem) == 1.0'f32
+
+  test "readWString":
+    var mem = newMemBlock(32, true)
+    # "Hi" in UTF-16LE = 48 00 69 00 00 00
+    mem[0] = 0x48; mem[1] = 0x00; mem[2] = 0x69; mem[3] = 0x00; mem[4] = 0x00; mem[5] = 0x00
+    check readWString(mem) == "Hi"
+
+  test "readWString unicode":
+    var mem = newMemBlock(16, true)
+    # U+4E2D (中) in UTF-16LE = 2D 4E
+    mem[0] = 0x2D; mem[1] = 0x4E; mem[2] = 0x00; mem[3] = 0x00
+    let s = readWString(mem)
+    check s.len == 3  # 3-byte UTF-8
+
+suite "Endian Writer":
+  test "writeInt32BE":
+    var mem = newMemBlock(16, true)
+    writeInt32BE(mem, 42'i32)
+    check mem[0] == 0x00
+    check mem[1] == 0x00
+    check mem[2] == 0x00
+    check mem[3] == 0x2A
+    check readInt32BE(mem) == 42
+
+  test "writeInt32LE":
+    var mem = newMemBlock(16, true)
+    writeInt32LE(mem, 42'i32)
+    check mem[0] == 0x2A
+    check mem[3] == 0x00
+    check readInt32LE(mem) == 42
+
+  test "writeUint64BE":
+    var mem = newMemBlock(16, true)
+    writeUint64BE(mem, 0x0102030405060708'u64)
+    check mem[0] == 0x01
+    check mem[7] == 0x08
+    check readUint64BE(mem) == 0x0102030405060708'u64
+
+  test "endian roundtrip":
+    var mem = newMemBlock(32, true)
+    writeInt32BE(mem, 0x7FABCDEF'i32, 0)
+    writeInt32LE(mem, 0x7FABCDEF'i32, 4)
+    check readInt32BE(mem, 0) == 0x7FABCDEF'i32
+    check readInt32LE(mem, 4) == 0x7FABCDEF'i32
+
+  test "fillPattern":
+    var mem = newMemBlock(12, true)
+    fillPattern(mem, 12, @[byte(0xAA), byte(0xBB), byte(0xCC)])
+    check mem[0] == 0xAA
+    check mem[1] == 0xBB
+    check mem[2] == 0xCC
+    check mem[3] == 0xAA
+    check mem[4] == 0xBB
+    check mem[5] == 0xCC
+    check mem[9] == 0xAA  # 9 mod 3 = 0
+    check mem[11] == 0xCC  # 11 mod 3 = 2
+
+  test "MemBlock compare/equals":
+    var a = newMemBlock(16, true)
+    var b = newMemBlock(16, true)
+    check equals(a, b, 16)
+    a[0] = 1
+    check not equals(a, b, 16)
+    b[0] = 1
+    check equals(a, b, 16)
+
+  test "MemBlock moveTo":
+    var src = newMemBlock(16)
+    var dst = newMemBlock(16, true)
+    for i in 0..<16: src[i] = byte(i + 10)
+    moveTo(src, dst, 16)
+    for i in 0..<16:
+      check dst[i] == byte(i + 10)
+
+suite "Aligned Allocator":
+  test "allocAligned":
+    let p = allocAligned(256, 16)
+    check p != nil
+    check (cast[uint](p) mod 16) == 0
+    freeAligned(p)
+
+  test "allocAligned 32":
+    let p = allocAligned(64, 32)
+    check (cast[uint](p) mod 32) == 0
+    freeAligned(p)
+
+  test "newMemBlockAligned":
+    var mb = newMemBlockAligned(128, 16, true)
+    check mb.size == 128
+    check (cast[uint](mb.data) mod 16) == 0
+    mb[0] = 0x42
+    check mb[0] == 0x42
+    freeAligned(mb.data)
+    mb.data = nil  # prevent =destroy double-free
+
+  test "resizeMemBlock grow":
+    var mb = newMemBlock(32, true)
+    for i in 0..<32: mb[i] = byte(i)
+    resizeMemBlock(mb, 64, true)
+    check mb.size == 64
+    # 原有数据保留
+    for i in 0..<32:
+      check mb[i] == byte(i)
+    # 新区域清零
+    for i in 32..<64:
+      check mb[i] == 0
+
+  test "resizeMemBlock shrink":
+    var mb = newMemBlock(64, true)
+    for i in 0..<64: mb[i] = byte(i)
+    resizeMemBlock(mb, 32)
+    check mb.size == 32
+    for i in 0..<32:
+      check mb[i] == byte(i)
+
+suite "MemSlice":
+  test "create slice":
+    var mem = newMemBlock(64, true)
+    for i in 0..<64: mem[i] = byte(i)
+    let s = slice(mem, 10, 20)
+    check s.len == 20
+    check s[0] == 10
+    check s[19] == 29
+
+  test "slice modify":
+    var mem = newMemBlock(32, true)
+    let s = slice(mem, 4, 8)
+    s[0] = 0xFF
+    check mem[4] == 0xFF
+    s[7] = 0xEE
+    check mem[11] == 0xEE
+
+  test "slice oob":
+    var mem = newMemBlock(16, true)
+    expect(MemAccessError):
+      discard slice(mem, 0, 20)
+    expect(MemAccessError):
+      discard slice(mem, 10, 10)
+
+  test "slice repr":
+    var mem = newMemBlock(32, true)
+    let s = slice(mem, 0, 16)
+    let str = $s
+    check "MemSlice" in str
+
+suite "Scanner v3.1":
+  test "scanFirst MemBlock":
+    var mem = newMemBlock(64, true)
+    for i in 0..<64: mem[i] = byte(i)
+    let p = scanFirst(mem, [byte(50), byte(51)])
+    check p != nil
+    let off = cast[uint](p) - cast[uint](mem.data)
+    check off == 50
+
+  test "scanFirstPattern MemBlock":
+    var mem = newMemBlock(64, true)
+    for i in 0..<64: mem[i] = byte(i)
+    let p = scanFirstPattern(mem, "32 33")
+    check p != nil
+    let off = cast[uint](p) - cast[uint](mem.data)
+    check off == 50
+
+  test "scanFirstValue":
+    var mem = newMemBlock(64, true)
+    writeUint32(mem, 0xDEADBEEF'u32, 16)
+    let p = scanFirstValue(mem, 0xDEADBEEF'u32)
+    check p != nil
+    let off = cast[uint](p) - cast[uint](mem.data)
+    check off == 16
+
+  test "scanFirstValue not found":
+    var mem = newMemBlock(64, true)
+    let p = scanFirstValue(mem, 0xDEADBEEF'u32)
+    check p == nil
+
+  test "scanMasked":
+    var mem = newMemBlock(16, true)
+    # 0xAA = 10101010, mask 0xF0 -> high nibble = 0xA
+    mem[0] = 0xAA; mem[1] = 0xBB
+    mem[4] = 0xAC; mem[5] = 0xBB
+    let pattern = [MaskedByte(value: 0xA0, mask: 0xF0), MaskedByte(value: 0xBB, mask: 0xFF)]
+    let results = scanMasked(mem, pattern)
+    check results.len >= 2
+    check results[0].offset == 0
+    check results[1].offset == 4
+
+  test "scanMasked wildcard":
+    var mem = newMemBlock(8, true)
+    mem[0] = 0x12; mem[1] = 0x34
+    # mask=0x00 means fully wildcard, mask=0xFF means exact match
+    let pattern = [MaskedByte(value: 0x00, mask: 0x00), MaskedByte(value: 0x34, mask: 0xFF)]
+    let results = scanMasked(mem, pattern)
+    # first byte is wildcard (matches anything), second byte must be 0x34
+    check results.len >= 1
+    check results[0].offset == 0
+
+  test "scanFirstMasked":
+    var mem = newMemBlock(8, true)
+    mem[2] = 0xF0
+    let pattern = [MaskedByte(value: 0xF0, mask: 0xFF)]
+    let p = scanFirstMasked(mem, pattern)
+    check p != nil
+    let off = cast[uint](p) - cast[uint](mem.data)
+    check off == 2
+
+suite "Stream v3.1":
+  test "align":
+    withMem(32, true, mem):
+      var s = memStream(mem)
+      s.writeInt8(1)       # pos=1
+      s.align(4)            # pos=4
+      check s.pos() == 4
+      s.writeInt8(2)       # pos=5
+      s.align(8)            # pos=8
+      check s.pos() == 8
+
+  test "align 1 (noop)":
+    withMem(16, true, mem):
+      var s = memStream(mem)
+      s.writeInt32(42)
+      s.align(1)
+      check s.pos() == 4
+
+  test "readArray":
+    withMem(64, true, mem):
+      var s = memStream(mem)
+      for i in 0..<5: s.writeInt32(int32(i))
+      s.seek(0)
+      let arr = readArray[int32](s, 5)
+      check arr.len == 5
+      for i in 0..<5:
+        check arr[i] == int32(i)
+
+  test "writeArray":
+    withMem(64, true, mem):
+      var s = memStream(mem)
+      s.writeArray([int32(10), int32(20), int32(30)])
+      check readInt32(mem, 0) == 10
+      check readInt32(mem, 4) == 20
+      check readInt32(mem, 8) == 30
+      check s.pos() == 12
+
+  test "readArray empty":
+    withMem(16, true, mem):
+      var s = memStream(mem)
+      let arr = readArray[int32](s, 0)
+      check arr.len == 0
+
+  test "endian read":
+    withMem(32, true, mem):
+      var s = memStream(mem)
+      # 写入 0x12345678 in big-endian
+      mem[0] = 0x12; mem[1] = 0x34; mem[2] = 0x56; mem[3] = 0x78
+      let v = s.readInt32Ex(BigEndian)
+      check v == 0x12345678'i32
+
+  test "endian write":
+    withMem(32, true, mem):
+      var s = memStream(mem)
+      s.writeInt32Ex(0x12345678'i32, BigEndian)
+      check mem[0] == 0x12
+      check mem[3] == 0x78
+      s.seek(0)
+      check s.readInt32Ex(BigEndian) == 0x12345678'i32
+
+  test "endian LE":
+    withMem(32, true, mem):
+      var s = memStream(mem)
+      s.writeUint32Ex(0x12345678'u32, LittleEndian)
+      check mem[0] == 0x78
+      check mem[3] == 0x12
+      s.seek(0)
+      check s.readUint32Ex(LittleEndian) == 0x12345678
+
+  test "readInto":
+    withMem(32, true, mem):
+      for i in 0..<16: mem[i] = byte(i + 1)
+      var s = memStream(mem)
+      var buf: array[8, byte] = [byte(0),0,0,0,0,0,0,0]
+      s.readInto(buf.addr, 8)
+      for i in 0..<8:
+        check buf[i] == byte(i + 1)
+      check s.pos() == 8
+
+suite "BitOps - Single Bit":
+  test "readBit":
+    var mem = newMemBlock(4, true)
+    mem[0] = 0b10101010
+    check readBit(mem, 0) == 0
+    check readBit(mem, 1) == 1
+    check readBit(mem, 2) == 0
+    check readBit(mem, 3) == 1
+    check readBit(mem, 7) == 1
+
+  test "writeBit set":
+    var mem = newMemBlock(4, true)
+    writeBit(mem, 0, 1)
+    check mem[0] == 0x01
+    writeBit(mem, 3, 1)
+    check mem[0] == 0x09
+    writeBit(mem, 7, 1)
+    check mem[0] == 0x89
+
+  test "writeBit clear":
+    var mem = newMemBlock(4, true)
+    mem[0] = 0xFF
+    writeBit(mem, 0, 0)
+    check mem[0] == 0xFE
+    writeBit(mem, 7, 0)
+    check mem[0] == 0x7E
+
+  test "writeBit toggle":
+    var mem = newMemBlock(4, true)
+    writeBit(mem, 4, 1)
+    check mem[0] == 0x10
+    writeBit(mem, 4, 0)
+    check mem[0] == 0x00
+
+  test "bit across bytes":
+    var mem = newMemBlock(4, true)
+    writeBit(mem, 8, 1)   # byte 1, bit 0
+    check mem[1] == 0x01
+    writeBit(mem, 15, 1)  # byte 1, bit 7
+    check mem[1] == 0x81
+
+suite "BitOps - Multi Bit":
+  test "readBits 4-bit":
+    var mem = newMemBlock(4, true)
+    mem[0] = 0xAB  # 10101011
+    check readBits(mem, 0, 4) == 0xB  # low nibble
+    check readBits(mem, 4, 4) == 0xA  # high nibble
+
+  test "readBits cross-byte":
+    var mem = newMemBlock(4, true)
+    mem[0] = 0xCD  # 11001101
+    mem[1] = 0xEF  # 11101111
+    # bits 4-11 (8 bits, crossing byte boundary)
+    let v = readBits(mem, 4, 8)
+    # bit4=0,bit5=0,bit6=1,bit7=1 from byte 0, bit8=1,bit9=1,bit10=1,bit11=1 from byte 1
+    # result = 0b11111100 = 0xFC
+    check v == 0xFC
+
+  test "writeBits 4-bit":
+    var mem = newMemBlock(4, true)
+    writeBits(mem, 0, 4, 0xB)
+    writeBits(mem, 4, 4, 0xA)
+    check mem[0] == 0xAB
+
+  test "writeBits cross-byte":
+    var mem = newMemBlock(4, true)
+    writeBits(mem, 4, 8, 0xED)
+    check mem[0] == 0xD0  # high nibble of 0xED shifted into low nibble of byte 0... wait
+    # Actually: bits 4-11 = value 0xED
+    # byte 0 bits 4-7 = low 4 bits of 0xED >> 0 after shift... 
+    # Let me recalculate: bitOffset=4, bitCount=8, value=0xED=11101101
+    # startBit=4, so existing byte[0] bits 0-3 preserved, bits 4-7 get low 4 bits of value shifted
+    # value 0xED = 237, low 4 bits = 0xD = 1101 -> goes to byte[0] bits 4-7
+    # high 4 bits = 0xE = 1110 -> goes to byte[1] bits 0-3
+    check (mem[0] and 0xF0) == 0xD0
+    check (mem[1] and 0x0F) == 0x0E
+
+  test "writeBits preserves neighbors":
+    var mem = newMemBlock(4, true)
+    mem[0] = 0xFF
+    writeBits(mem, 2, 4, 0x0)  # clear bits 2-5
+    check mem[0] == 0xC3  # 11000011
+
+  test "readBits 12-bit":
+    var mem = newMemBlock(4, true)
+    mem[0] = 0x34; mem[1] = 0x12
+    # bits 0-11 of 0x1234 = 0x234 (lower 12 bits)
+    check readBits(mem, 0, 12) == 0x234
+
+  test "readBits 1-bit":
+    var mem = newMemBlock(2, true)
+    mem[0] = 0x01
+    check readBits(mem, 0, 1) == 1
+    check readBits(mem, 1, 1) == 0
+
+  test "writeBits 16-bit":
+    var mem = newMemBlock(4, true)
+    writeBits(mem, 0, 16, 0x1234)
+    check mem[0] == 0x34
+    check mem[1] == 0x12
+
+suite "BitOps - BitField":
+  test "bitField read":
+    var mem = newMemBlock(4, true)
+    mem[0] = 0xAB
+    let bf = bitField(0, 4)
+    check read(mem, bf) == 0xB
+    let bf2 = bitField(4, 4)
+    check read(mem, bf2) == 0xA
+
+  test "bitField write":
+    var mem = newMemBlock(4, true)
+    let bf = bitField(0, 8)
+    write(mem, bf, 0x42)
+    check mem[0] == 0x42
+
+  test "bitField cross-byte":
+    var mem = newMemBlock(4, true)
+    let bf = bitField(4, 8)
+    write(mem, bf, 0xFF)
+    check (mem[0] and 0xF0) == 0xF0
+    check (mem[1] and 0x0F) == 0x0F
+
+suite "BitOps - Utilities":
+  test "popcount":
+    var mem = newMemBlock(2, true)
+    mem[0] = 0xFF  # 8 bits
+    mem[1] = 0x0F  # 4 bits
+    check popcount(mem) == 12
+
+  test "countTrailingZeros":
+    var mem = newMemBlock(2, true)
+    mem[0] = 0x08  # 00001000, 3 trailing zeros
+    check countTrailingZeros(mem.data, 1) == 3
+    mem[0] = 0x00
+    mem[1] = 0x10  # 00010000, 4 trailing zeros in byte 1
+    check countTrailingZeros(mem.data, 2) == 12  # 8 + 4
+
+  test "countLeadingZeros":
+    var mem = newMemBlock(2, true)
+    mem[0] = 0x80  # 10000000, 0 leading zeros (MSB of highest byte)
+    mem[1] = 0xFF
+    check countLeadingZeros(mem.data, 2) == 0
+    mem[0] = 0x80  # byte 0
+    mem[1] = 0x00  # byte 1 all zeros -> 8 leading zeros
+    check countLeadingZeros(mem.data, 2) == 8
+
+  test "flipBits all":
+    var mem = newMemBlock(2, true)
+    mem[0] = 0xF0
+    mem[1] = 0x0F
+    flipBits(mem)
+    check mem[0] == 0x0F
+    check mem[1] == 0xF0
+
+  test "flipBits partial":
+    var mem = newMemBlock(2, true)
+    mem[0] = 0xFF
+    flipBits(mem, 0, 4)  # flip only first 4 bits (bits 0-3)
+    check mem[0] == 0xF0  # 11110000
+
+suite "MemBlock =sink":
+  test "sink assignment":
+    var a = newMemBlock(32, true)
+    a[0] = 0x42
+    var b = newMemBlock(16, true)
+    b = a  # sink: b's old data freed, b takes a's data
+    check b.size == 32
+    check b[0] == 0x42
+
+suite "Version":
+  test "version bumped":
+    check MemkitVersion == "3.2.0"

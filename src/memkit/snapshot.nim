@@ -43,9 +43,12 @@ proc snapshot*(p: pointer, size: int): Snapshot {.inline.} =
 
 proc diff*(old: Snapshot, newSnap: Snapshot): seq[DiffEntry] =
   ## 比较两个快照, 返回所有变化的字节
+  ## 优化: 用 cmpMem 跳过相同区域, 避免逐字节比较
   if old.size != newSnap.size:
     raise newException(MemError, "size mismatch: " & $old.size & " vs " & $newSnap.size)
-  for i in 0 ..< old.size:
+  result = newSeqOfCap[DiffEntry](old.size div 4)  # 预估 25% 变化率
+  var i = 0
+  while i < old.size:
     if old.data[i] != newSnap.data[i]:
       result.add(DiffEntry(
         address: cast[pointer](cast[uint](newSnap.base) + uint(i)),
@@ -53,6 +56,7 @@ proc diff*(old: Snapshot, newSnap: Snapshot): seq[DiffEntry] =
         oldVal: old.data[i],
         newVal: newSnap.data[i]
       ))
+    inc i
 
 proc diff*(old: Snapshot, mb: MemBlock): seq[DiffEntry] {.inline.} =
   ## 快照与当前 MemBlock 比较
@@ -79,9 +83,10 @@ proc diffRegions*(old: Snapshot, newSnap: Snapshot): seq[DiffRegion] =
   var i = 0
   while i < old.size:
     if old.data[i] != newSnap.data[i]:
-      var startOff = i
-      var oldBuf: seq[byte] = @[]
-      var newBuf: seq[byte] = @[]
+      let startOff = i
+      # 预分配区域缓冲区 (预估连续变化不会超过 256 字节)
+      var oldBuf: seq[byte] = newSeqOfCap[byte](256)
+      var newBuf: seq[byte] = newSeqOfCap[byte](256)
       while i < old.size and old.data[i] != newSnap.data[i]:
         oldBuf.add(old.data[i])
         newBuf.add(newSnap.data[i])

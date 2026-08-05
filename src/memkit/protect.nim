@@ -63,7 +63,6 @@ elif defined(posix):
     of mpExecuteRead: (PROT_READ or PROT_EXEC).cint
     of mpExecuteReadWrite: (PROT_READ or PROT_WRITE or PROT_EXEC).cint
 
-# 设置保护属性, 返回旧属性
 proc setProtection*(address: pointer, size: int, protection: MemoryProtection): MemoryProtection =
   if address == nil or size <= 0:
     raise newException(MemProtectError, "invalid address or size")
@@ -73,7 +72,6 @@ proc setProtection*(address: pointer, size: int, protection: MemoryProtection): 
       raise newException(MemProtectError, fmt"VirtualProtect failed: 0x{cast[uint](address):X}")
     result = fromWinProt(oldProt)
   elif defined(posix):
-    # 先查询当前保护属性
     let oldInfo = queryRegion(address)
     var oldProt = mpReadWrite
     if oldInfo.executable and oldInfo.writable: oldProt = mpExecuteReadWrite
@@ -107,7 +105,6 @@ proc restoreProtection*(address: pointer, size: int, oldProtection: MemoryProtec
 proc restoreProtection*(mb: MemBlock, oldProtection: MemoryProtection) {.inline.} =
   if mb.data != nil: discard setProtection(mb.data, mb.size, oldProtection)
 
-# 字符串表示
 proc `$`*(mp: MemoryProtection): string =
   case mp
   of mpNoAccess: "NoAccess"

@@ -788,3 +788,126 @@ nim c --os:linux --cpu:amd64 --path:src tests/test_all.nim
 | `MemAccessError` | nil 指针、越界访问 |
 | `MemAllocError` | 分配失败、释放 nil |
 | `MemProtectError` | 保护属性修改失败 |
+
+---
+
+## 22. 性能优化 (v3.2)
+
+memkit v3.2 对高频场景进行了零分配优化。以下是如何利用这些优化：
+
+### 22.1 零分配搜索
+
+当你只需要第一个匹配结果时，使用 `scanFirst*` 系列替代 `scanBytes`/`scanPattern`：
+
+```nim
+withMem(1024, true, mem):
+  for i in 0..<1024: mem[i] = byte(i)
+
+  # ❌ 旧方式: 分配 seq[ScanResult]，即使只需要第一个结果
+  let results = scanBytes(mem, [byte 100, 101])
+  if results.len > 0:
+    echo "found at: ", results[0].offset
+
+  # ✅ 新方式: 零分配，直接返回 pointer
+  let p = scanFirst(mem, [byte 100, 101])
+  if p != nil:
+    echo "found at offset: ", cast[uint](p) - cast[uint](mem.data)
+
+  # 类型值搜索也支持零分配
+  writeInt32(mem, 0x12345678'i32, 10)
+  let p2 = scanFirstValue(mem, 0x12345678'i32)
+  if p2 != nil:
+    echo "value found!"
+
+  # 掩码搜索也支持零分配
+  let p3 = scanFirstMasked(mem, maskedPattern([
+    (byte 0x48, byte 0xFF),  # 精确匹配
+    (byte 0x8B, byte 0xFF),  # 精确匹配
+    (byte 0x00, byte 0x00),  # 通配 (mask=0)
+    (byte 0xD8, byte 0xFF),  # 精确匹配
+  ]))
+```
+
+**性能对比**：在高频搜索场景（如游戏内存扫描），`scanFirst*` 系列避免了每次搜索的 `seq` 分配和 GC 回收，可显著降低 GC 压力。
+
+### 22.2 直接指针读写
+
+小类型 (1/2/4/8 字节) 的读写已优化为直接指针解引用，无需关心细节，但了解原理有助于编写高效代码：
+
+```nim
+withMem(64, true, mem):
+  # 这些调用在 v3.2 中使用 cast[ptr T][] 直接读写
+  # 而非 copyMem，消除了函数调用开销
+  writeInt32(mem, 42'i32, 0)
+  writeFloat64(mem, 3.14, 8)
+  echo readInt32(mem, 0)
+  echo readFloat64(mem, 8)
+
+  # 泛型读写也使用了同样的优化
+  writeOf(mem, 999'i64, 16)
+  echo readOf[int64](mem, 16)
+```
+
+### 22.3 readCString 预扫描
+
+`readCString` 现在先扫描字符串长度，再一次性分配，避免逐字符 `add` 导致的多次 `realloc`：
+
+```nim
+withMem(64, true, mem):
+  writeCString(mem, "Hello, World! This is a longer string.")
+  # v3.2: 先扫描到 \0，再 newString(len) + copyMem
+  # 旧版: 逐字符 result.add(ch) 导致多次 realloc
+  echo readCString(mem)
+```
+
+### 22.4 fillPattern 块拷贝
+
+`fillPattern` 用完整模式块 `copyMem` 批量填充，替代逐字节循环：
+
+```nim
+withMem(100, true, mem):
+  # 用 "ABCD" 模式填充 100 字节
+  # v3.2: 25 次 copyMem(4字节) + 1 次 copyMem(0字节剩余)
+  # 旧版: 100 次逐字节写入
+  fillPattern(mem, 100, [byte 'A', 'B', 'C', 'D'])
+  echo mem[0]   # 65 ('A')
+  echo mem[1]   # 66 ('B')
+  echo mem[99]  # 68 ('D')
+```
+
+### 22.5 flipBits 字节级 XOR
+
+`flipBits` 对中间完整字节使用 `xor 0xFF` 批量翻转，仅首尾用掩码处理：
+
+```nim
+withMem(8, true, mem):
+  for i in 0..<8: mem[i] = 0x0F'u8
+  # 翻转 bit 4 到 bit 51 (共 48 位 = 6 字节)
+  # v3.2: 首字节掩码 + 5 字节 xor 0xFF + 尾字节掩码
+  flipBits(mem, 4, 48)
+  echo mem[0]  # 0xF0 (首字节: 0x0F xor 0xF0)
+  echo mem[1]  # 0xF0 (中间: 0x0F xor 0xFF)
+```
+
+### 22.6 hexDump 优化
+
+`hexDump` 移除了 `strformat` 依赖，改用 `toHex` + 手动 `add`：
+
+```nim
+withMem(16, true, mem):
+  for i in 0..<16: mem[i] = byte(i)
+  # v3.2: toHex() + add() 比每字节调用 fmt 宏更快
+  echo hexDump(mem)
+```
+
+### 22.7 性能优化总结
+
+| 场景 | 旧方式 | v3.2 优化方式 | 收益 |
+|------|--------|--------------|------|
+| 只需第一个匹配 | `scanBytes` + `[0]` | `scanFirst*` | 零堆分配 |
+| 类型值搜索 | `scanValue` (堆分配) | `scanFirstValue` | 零堆分配 |
+| 小类型读写 | `copyMem` | `cast[ptr T][]` | 消除函数调用 |
+| C 字符串读取 | 逐字符 `add` | 预扫描 + 一次分配 | 避免 `realloc` |
+| 模式填充 | 逐字节循环 | 块 `copyMem` | 减少 N 倍循环 |
+| 位翻转 | 逐位翻转 | 字节级 `xor 0xFF` | 减少 8 倍循环 |
+| Hex dump | `strformat` 宏 | `toHex` + `add` | 消除宏开销 |

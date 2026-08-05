@@ -86,12 +86,15 @@ proc readBytes*(s: var MemStream, n: int): seq[byte] {.inline.} =
 proc readCString*(s: var MemStream, maxLen = 4096): string {.inline.} =
   ## 读取 C 字符串 (遇到 \0 停止, 游标跳过 \0)
   let p = cast[ptr UncheckedArray[byte]](cast[pointer](cast[uint](s.data) + uint(s.pos)))
+  # 先扫描长度, 再一次性分配 (避免逐字符 add 的多次 realloc)
   var i = 0
   while i < maxLen and s.pos + i < s.size:
     if p[i] == 0:
       break
-    result.add(char(p[i]))
     inc i
+  if i > 0:
+    result = newString(i)
+    copyMem(result[0].addr, p, i)
   s.pos += i + 1  # 跳过内容 + \0
 
 proc readString*(s: var MemStream, n: int): string {.inline.} =
@@ -142,6 +145,92 @@ proc writeString*(s: var MemStream, str: string) {.inline.} =
 
 proc remaining*(s: MemStream): int {.inline.} =
   s.size - s.pos
+
+# ---- 对齐 ----
+
+proc align*(s: var MemStream, alignment: int) {.inline.} =
+  ## 将游标对齐到指定边界 (向上取整)
+  if alignment <= 1: return
+  let rem = s.pos mod alignment
+  if rem > 0:
+    s.seek(s.pos + alignment - rem)
+
+# ---- 数组读写 ----
+
+proc readArray*[T](s: var MemStream, count: int): seq[T] =
+  ## 顺序读取 count 个 T 类型元素
+  if count <= 0: return @[]
+  let sz = sizeof(T) * count
+  if s.pos + sz > s.size:
+    raise newException(MemAccessError, "read overflow at pos=" & $s.pos)
+  result = newSeq[T](count)
+  copyMem(result[0].addr, cast[pointer](cast[uint](s.data) + uint(s.pos)), sz)
+  s.pos += sz
+
+proc writeArray*[T](s: var MemStream, data: openArray[T]) =
+  ## 顺序写入数组
+  if data.len == 0: return
+  let sz = sizeof(T) * data.len
+  if s.pos + sz > s.size:
+    raise newException(MemAccessError, "write overflow at pos=" & $s.pos)
+  copyMem(cast[pointer](cast[uint](s.data) + uint(s.pos)), data[0].unsafeAddr, sz)
+  s.pos += sz
+
+# ---- 字节序感知读写 ----
+
+template readEndianProc(T, name) =
+  proc name*(s: var MemStream, endian: common.Endianness): T {.inline.} =
+    if s.pos + sizeof(T) > s.size:
+      raise newException(MemAccessError, "read overflow at pos=" & $s.pos)
+    result = readOf[T](s.data, s.pos)
+    s.pos += sizeof(T)
+    when sizeof(T) == 2: result = cast[T](fromEndian16(cast[uint16](result), endian))
+    elif sizeof(T) == 4: result = cast[T](fromEndian32(cast[uint32](result), endian))
+    elif sizeof(T) == 8: result = cast[T](fromEndian64(cast[uint64](result), endian))
+
+readEndianProc(int16,  readInt16Ex)
+readEndianProc(int32,  readInt32Ex)
+readEndianProc(int64,  readInt64Ex)
+readEndianProc(uint16, readUint16Ex)
+readEndianProc(uint32, readUint32Ex)
+readEndianProc(uint64, readUint64Ex)
+readEndianProc(float32, readFloat32Ex)
+readEndianProc(float64, readFloat64Ex)
+
+template writeEndianProc(T, name) =
+  proc name*(s: var MemStream, val: T, endian: common.Endianness) {.inline.} =
+    if s.pos + sizeof(T) > s.size:
+      raise newException(MemAccessError, "write overflow at pos=" & $s.pos)
+    when sizeof(T) == 2:
+      let v = toEndian16(cast[uint16](val), endian)
+      writeOf(s.data, v, s.pos)
+    elif sizeof(T) == 4:
+      let v = toEndian32(cast[uint32](val), endian)
+      writeOf(s.data, v, s.pos)
+    elif sizeof(T) == 8:
+      let v = toEndian64(cast[uint64](val), endian)
+      writeOf(s.data, v, s.pos)
+    else:
+      writeOf(s.data, val, s.pos)
+    s.pos += sizeof(T)
+
+writeEndianProc(int16,  writeInt16Ex)
+writeEndianProc(int32,  writeInt32Ex)
+writeEndianProc(int64,  writeInt64Ex)
+writeEndianProc(uint16, writeUint16Ex)
+writeEndianProc(uint32, writeUint32Ex)
+writeEndianProc(uint64, writeUint64Ex)
+writeEndianProc(float32, writeFloat32Ex)
+writeEndianProc(float64, writeFloat64Ex)
+
+# ---- 读取到已有缓冲区 ----
+
+proc readInto*(s: var MemStream, buf: pointer, size: int) =
+  ## 读取数据到已有缓冲区 (避免分配)
+  if s.pos + size > s.size:
+    raise newException(MemAccessError, "read overflow at pos=" & $s.pos)
+  copyMem(buf, cast[pointer](cast[uint](s.data) + uint(s.pos)), size)
+  s.pos += size
 
 proc `$`*(s: MemStream): string =
   "MemStream(pos=" & $s.pos & "/" & $s.size & ")"
