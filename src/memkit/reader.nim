@@ -6,12 +6,6 @@ template checkAddr(address: pointer) =
   if address == nil:
     raise newException(MemAccessError, "address is nil")
 
-template checkMb(mb: MemBlock, need: int) =
-  if mb.data == nil:
-    raise newException(MemAccessError, "MemBlock is freed")
-  if need > mb.size:
-    raise newException(MemAccessError, "offset+size out of bounds: " & $need & " > " & $mb.size)
-
 # 核心模板: 为每种类型生成 pointer/uint/MemBlock 三个重载, 全部支持偏移
 # 小类型用直接指针读取, 避免 copyMem 函数调用开销
 template defineReader*(T: typedesc, name: untyped) =
@@ -23,7 +17,7 @@ template defineReader*(T: typedesc, name: untyped) =
     name(cast[pointer](address), offset)
 
   proc name*(mb: MemBlock, offset: int = 0): T {.inline.} =
-    checkMb(mb, offset + sizeof(T))
+    checkRange(mb, offset, sizeof(T))
     name(mb.data, offset)
 
 defineReader(int8,    readInt8)
@@ -47,7 +41,7 @@ proc readOf*[T](address: uint, offset: int = 0): T {.inline.} =
   readOf[T](cast[pointer](address), offset)
 
 proc readOf*[T](mb: MemBlock, offset: int = 0): T {.inline.} =
-  checkMb(mb, offset + sizeof(T))
+  checkRange(mb, offset, sizeof(T))
   readOf[T](mb.data, offset)
 
 proc readBytes*(address: pointer, size: int, offset: int = 0): seq[byte] =
@@ -60,7 +54,10 @@ proc readBytes*(address: uint, size: int, offset: int = 0): seq[byte] {.inline.}
   readBytes(cast[pointer](address), size, offset)
 
 proc readBytes*(mb: MemBlock, size: int, offset: int = 0): seq[byte] {.inline.} =
-  checkMb(mb, offset + size)
+  if size <= 0:
+    checkRange(mb, offset, 0)
+    return @[]
+  checkRange(mb, offset, size)
   readBytes(mb.data, size, offset)
 
 proc readArray*[T](address: pointer, count: int, offset: int = 0): seq[T] =
@@ -71,11 +68,15 @@ proc readArray*[T](address: pointer, count: int, offset: int = 0): seq[T] =
   copyMem(result[0].addr, cast[pointer](cast[uint](address) + uint(offset)), sz)
 
 proc readArray*[T](mb: MemBlock, count: int, offset: int = 0): seq[T] {.inline.} =
-  checkMb(mb, offset + sizeof(T) * count)
+  if count <= 0:
+    checkRange(mb, offset, 0)
+    return @[]
+  checkRange(mb, offset, sizeof(T) * count)
   readArray[T](mb.data, count, offset)
 
 proc readCString*(address: pointer, maxLen: int = 4096, offset: int = 0): string =
   checkAddr(address)
+  if maxLen <= 0: return ""
   let p = cast[ptr UncheckedArray[byte]](cast[pointer](cast[uint](address) + uint(offset)))
   # 先扫描长度, 再一次性分配 (避免逐字符 add 的多次 realloc)
   var len = 0
@@ -87,8 +88,11 @@ proc readCString*(address: pointer, maxLen: int = 4096, offset: int = 0): string
     copyMem(result[0].addr, p, len)
 
 proc readCString*(mb: MemBlock, maxLen: int = 4096, offset: int = 0): string {.inline.} =
-  checkMb(mb, offset + 1)
-  readCString(mb.data, maxLen, offset)
+  ## 在块内读 C 字符串, 最多读到块尾 (不会越界)
+  checkRange(mb, offset, 0)
+  let limit = min(maxLen, mb.size - offset)
+  if limit <= 0: return ""
+  readCString(mb.data, limit, offset)
 
 proc readString*(address: pointer, length: int, offset: int = 0): string =
   checkAddr(address)
@@ -97,12 +101,18 @@ proc readString*(address: pointer, length: int, offset: int = 0): string =
   copyMem(result[0].addr, cast[pointer](cast[uint](address) + uint(offset)), length)
 
 proc readString*(mb: MemBlock, length: int, offset: int = 0): string {.inline.} =
-  checkMb(mb, offset + length)
+  if length <= 0:
+    checkRange(mb, offset, 0)
+    return ""
+  checkRange(mb, offset, length)
   readString(mb.data, length, offset)
 
 # 十六进制转储 (用 toHex 替代 fmt, 避免每字节一次格式化调用)
 proc hexDump*(address: pointer, size: int, offset: int = 0, bytesPerLine: int = 16): string =
   checkAddr(address)
+  if bytesPerLine <= 0:
+    raise newException(ValueError, "bytesPerLine must be > 0, got " & $bytesPerLine)
+  if size <= 0: return ""
   let p = cast[ptr UncheckedArray[byte]](cast[pointer](cast[uint](address) + uint(offset)))
   let baseAddr = cast[uint](address) + uint(offset)
   for i in 0 ..< size:
@@ -118,8 +128,12 @@ proc hexDump*(address: pointer, size: int, offset: int = 0, bytesPerLine: int = 
   result.add('\n')
 
 proc hexDump*(mb: MemBlock, size: int = -1, offset: int = 0, bytesPerLine: int = 16): string =
+  ## size < 0 表示从 offset 到块尾
+  if bytesPerLine <= 0:
+    raise newException(ValueError, "bytesPerLine must be > 0, got " & $bytesPerLine)
+  checkRange(mb, offset, 0)
   let sz = if size < 0: mb.size - offset else: size
-  checkMb(mb, offset + sz)
+  checkRange(mb, offset, sz)
   hexDump(mb.data, sz, offset, bytesPerLine)
 
 # ---- 字节序感知读取 ----
@@ -136,7 +150,7 @@ template defineEndianReader(T: typedesc, nameBE, nameLE: untyped) =
     else: raw
 
   proc nameBE*(mb: MemBlock, offset: int = 0): T {.inline.} =
-    checkMb(mb, offset + sizeof(T))
+    checkRange(mb, offset, sizeof(T))
     nameBE(mb.data, offset)
 
   proc nameLE*(address: pointer, offset: int = 0): T {.inline.} =
@@ -148,7 +162,7 @@ template defineEndianReader(T: typedesc, nameBE, nameLE: untyped) =
     else: raw
 
   proc nameLE*(mb: MemBlock, offset: int = 0): T {.inline.} =
-    checkMb(mb, offset + sizeof(T))
+    checkRange(mb, offset, sizeof(T))
     nameLE(mb.data, offset)
 
 defineEndianReader(int16,  readInt16BE,  readInt16LE)
@@ -165,12 +179,12 @@ defineEndianReader(float64, readFloat64BE, readFloat64LE)
 proc readWString*(address: pointer, maxChars: int = 4096, offset: int = 0): string =
   ## 读取 UTF-16LE 宽字符串 (每 2 字节一个字符, 遇到双零终止)
   checkAddr(address)
+  if maxChars <= 0: return ""
   let p = cast[ptr UncheckedArray[byte]](cast[pointer](cast[uint](address) + uint(offset)))
   # 先扫描字符数, 再预分配结果 (避免逐字符 add)
   var charCount = 0
   var i = 0
   while charCount < maxChars:
-    if i + 1 >= maxChars * 2: break
     let lo = p[i]
     let hi = p[i + 1]
     if lo == 0 and hi == 0: break
@@ -194,5 +208,8 @@ proc readWString*(address: pointer, maxChars: int = 4096, offset: int = 0): stri
     i += 2
 
 proc readWString*(mb: MemBlock, maxChars: int = 4096, offset: int = 0): string {.inline.} =
-  checkMb(mb, offset + 2)
-  readWString(mb.data, maxChars, offset)
+  ## 在块内读 UTF-16LE 宽字符串, 最多读到块尾 (不会越界)
+  checkRange(mb, offset, 0)
+  let limit = min(maxChars, (mb.size - offset) div 2)
+  if limit <= 0: return ""
+  readWString(mb.data, limit, offset)

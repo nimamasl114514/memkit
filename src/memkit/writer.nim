@@ -1,5 +1,4 @@
 # writer.nim - 内存写入 (模板生成, 支持偏移)
-import std/strformat
 import memkit/common
 
 proc c_memset(s: pointer, c: cint, n: int): pointer {.importc: "memset", header: "<string.h>".}
@@ -7,12 +6,6 @@ proc c_memset(s: pointer, c: cint, n: int): pointer {.importc: "memset", header:
 template checkAddr(address: pointer) =
   if address == nil:
     raise newException(MemAccessError, "address is nil")
-
-template checkMb(mb: MemBlock, need: int) =
-  if mb.data == nil:
-    raise newException(MemAccessError, "MemBlock is freed")
-  if need > mb.size:
-    raise newException(MemAccessError, "offset+size out of bounds: " & $need & " > " & $mb.size)
 
 # 核心模板: 为每种类型生成 pointer/uint/MemBlock 三个重载, 全部支持偏移
 # 小类型 (1/2/4/8 字节) 用直接指针赋值, 避免 copyMem 函数调用开销
@@ -25,7 +18,7 @@ template defineWriter*(T: typedesc, name: untyped) =
     name(cast[pointer](address), value, offset)
 
   proc name*(mb: var MemBlock, value: T, offset: int = 0) {.inline.} =
-    checkMb(mb, offset + sizeof(T))
+    checkRange(mb, offset, sizeof(T))
     name(mb.data, value, offset)
 
 defineWriter(int8,    writeInt8)
@@ -49,7 +42,7 @@ proc writeOf*[T](address: uint, value: T, offset: int = 0) {.inline.} =
   writeOf(cast[pointer](address), value, offset)
 
 proc writeOf*[T](mb: var MemBlock, value: T, offset: int = 0) {.inline.} =
-  checkMb(mb, offset + sizeof(T))
+  checkRange(mb, offset, sizeof(T))
   writeOf(mb.data, value, offset)
 
 proc writeBytes*(address: pointer, data: openArray[byte], offset: int = 0) =
@@ -61,7 +54,7 @@ proc writeBytes*(address: uint, data: openArray[byte], offset: int = 0) {.inline
   writeBytes(cast[pointer](address), data, offset)
 
 proc writeBytes*(mb: var MemBlock, data: openArray[byte], offset: int = 0) {.inline.} =
-  checkMb(mb, offset + data.len)
+  checkRange(mb, offset, data.len)
   writeBytes(mb.data, data, offset)
 
 proc writeArray*[T](address: pointer, data: openArray[T], offset: int = 0) =
@@ -71,7 +64,7 @@ proc writeArray*[T](address: pointer, data: openArray[T], offset: int = 0) =
   copyMem(cast[pointer](cast[uint](address) + uint(offset)), data[0].unsafeAddr, sz)
 
 proc writeArray*[T](mb: var MemBlock, data: openArray[T], offset: int = 0) {.inline.} =
-  checkMb(mb, offset + sizeof(T) * data.len)
+  checkRange(mb, offset, sizeof(T) * data.len)
   writeArray(mb.data, data, offset)
 
 proc writeString*(address: pointer, s: string, offset: int = 0) =
@@ -80,7 +73,7 @@ proc writeString*(address: pointer, s: string, offset: int = 0) =
   copyMem(cast[pointer](cast[uint](address) + uint(offset)), s[0].unsafeAddr, s.len)
 
 proc writeString*(mb: var MemBlock, s: string, offset: int = 0) {.inline.} =
-  checkMb(mb, offset + s.len)
+  checkRange(mb, offset, s.len)
   writeString(mb.data, s, offset)
 
 proc writeCString*(address: pointer, s: string, offset: int = 0) =
@@ -91,7 +84,7 @@ proc writeCString*(address: pointer, s: string, offset: int = 0) =
   (cast[ptr byte](cast[uint](dst) + uint(s.len)))[] = 0'u8
 
 proc writeCString*(mb: var MemBlock, s: string, offset: int = 0) {.inline.} =
-  checkMb(mb, offset + s.len + 1)
+  checkRange(mb, offset, s.len + 1)
   writeCString(mb.data, s, offset)
 
 proc fill*(address: pointer, size: int, value: byte = 0, offset: int = 0) {.inline.} =
@@ -103,7 +96,10 @@ proc fill*(address: uint, size: int, value: byte = 0, offset: int = 0) {.inline.
   fill(cast[pointer](address), size, value, offset)
 
 proc fill*(mb: var MemBlock, size: int, value: byte = 0, offset: int = 0) {.inline.} =
-  checkMb(mb, offset + size)
+  if size <= 0:
+    checkRange(mb, offset, 0)
+    return
+  checkRange(mb, offset, size)
   fill(mb.data, size, value, offset)
 
 proc zero*(address: pointer, size: int, offset: int = 0) {.inline.} =
@@ -112,7 +108,10 @@ proc zero*(address: pointer, size: int, offset: int = 0) {.inline.} =
   zeroMem(cast[pointer](cast[uint](address) + uint(offset)), size)
 
 proc zero*(mb: var MemBlock, size: int, offset: int = 0) {.inline.} =
-  checkMb(mb, offset + size)
+  if size <= 0:
+    checkRange(mb, offset, 0)
+    return
+  checkRange(mb, offset, size)
   zero(mb.data, size, offset)
 
 proc copyTo*(src: pointer, dst: pointer, size: int, srcOffset: int = 0, dstOffset: int = 0) =
@@ -126,8 +125,9 @@ proc copyTo*(src: pointer, dst: pointer, size: int, srcOffset: int = 0, dstOffse
   )
 
 proc copyTo*(srcMb: MemBlock, dstMb: var MemBlock, size: int, srcOffset: int = 0, dstOffset: int = 0) {.inline.} =
-  checkMb(srcMb, srcOffset + size)
-  checkMb(dstMb, dstOffset + size)
+  let need = max(size, 0)
+  checkRange(srcMb, srcOffset, need)
+  checkRange(dstMb, dstOffset, need)
   copyTo(srcMb.data, dstMb.data, size, srcOffset, dstOffset)
 
 proc moveTo*(src: pointer, dst: pointer, size: int, srcOffset: int = 0, dstOffset: int = 0) =
@@ -143,6 +143,7 @@ proc moveTo*(src: pointer, dst: pointer, size: int, srcOffset: int = 0, dstOffse
 proc compare*(a: pointer, b: pointer, size: int, aOffset: int = 0, bOffset: int = 0): int {.inline.} =
   checkAddr(a)
   checkAddr(b)
+  if size <= 0: return 0
   cmpMem(
     cast[pointer](cast[uint](a) + uint(aOffset)),
     cast[pointer](cast[uint](b) + uint(bOffset)),
@@ -153,13 +154,15 @@ proc equals*(a: pointer, b: pointer, size: int, aOffset: int = 0, bOffset: int =
   compare(a, b, size, aOffset, bOffset) == 0
 
 proc moveTo*(srcMb: MemBlock, dstMb: var MemBlock, size: int, srcOffset: int = 0, dstOffset: int = 0) {.inline.} =
-  checkMb(srcMb, srcOffset + size)
-  checkMb(dstMb, dstOffset + size)
+  let need = max(size, 0)
+  checkRange(srcMb, srcOffset, need)
+  checkRange(dstMb, dstOffset, need)
   moveTo(srcMb.data, dstMb.data, size, srcOffset, dstOffset)
 
 proc compare*(a: MemBlock, b: MemBlock, size: int, aOffset: int = 0, bOffset: int = 0): int {.inline.} =
-  checkMb(a, aOffset + size)
-  checkMb(b, bOffset + size)
+  let need = max(size, 0)
+  checkRange(a, aOffset, need)
+  checkRange(b, bOffset, need)
   compare(a.data, b.data, size, aOffset, bOffset)
 
 proc equals*(a: MemBlock, b: MemBlock, size: int, aOffset: int = 0, bOffset: int = 0): bool {.inline.} =
@@ -183,7 +186,10 @@ proc fillPattern*(address: pointer, size: int, pattern: openArray[byte], offset:
     copyMem(addr p[fullBlocks * patLen], pattern[0].unsafeAddr, remainder)
 
 proc fillPattern*(mb: var MemBlock, size: int, pattern: openArray[byte], offset: int = 0) {.inline.} =
-  checkMb(mb, offset + size)
+  if size <= 0 or pattern.len == 0:
+    checkRange(mb, offset, 0)
+    return
+  checkRange(mb, offset, size)
   fillPattern(mb.data, size, pattern, offset)
 
 # ---- 字节序感知写入 ----
@@ -201,10 +207,10 @@ template defineEndianWriter(T: typedesc, nameBE, nameLE: untyped) =
       let v = toEndian64(cast[uint64](value), BigEndian)
       copyMem(cast[pointer](cast[uint](address) + uint(offset)), v.addr, 8)
     else:
-      copyMem(cast[pointer](cast[uint](address) + uint(offset)), value.addr, sizeof(T))
+      copyMem(cast[pointer](cast[uint](address) + uint(offset)), value.unsafeAddr, sizeof(T))
 
   proc nameBE*(mb: var MemBlock, value: T, offset: int = 0) {.inline.} =
-    checkMb(mb, offset + sizeof(T))
+    checkRange(mb, offset, sizeof(T))
     nameBE(mb.data, value, offset)
 
   proc nameLE*(address: pointer, value: T, offset: int = 0) {.inline.} =
@@ -219,10 +225,10 @@ template defineEndianWriter(T: typedesc, nameBE, nameLE: untyped) =
       let v = toEndian64(cast[uint64](value), LittleEndian)
       copyMem(cast[pointer](cast[uint](address) + uint(offset)), v.addr, 8)
     else:
-      copyMem(cast[pointer](cast[uint](address) + uint(offset)), value.addr, sizeof(T))
+      copyMem(cast[pointer](cast[uint](address) + uint(offset)), value.unsafeAddr, sizeof(T))
 
   proc nameLE*(mb: var MemBlock, value: T, offset: int = 0) {.inline.} =
-    checkMb(mb, offset + sizeof(T))
+    checkRange(mb, offset, sizeof(T))
     nameLE(mb.data, value, offset)
 
 defineEndianWriter(int16,  writeInt16BE,  writeInt16LE)

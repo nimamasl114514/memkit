@@ -19,32 +19,101 @@ type
   MemBlock* = object
     data*: pointer
     size*: int
+    alignment*: int  # 内部字段: 0 = alloc/dealloc; >0 = allocAligned/freeAligned 分配的对齐字节数 (由 newMemBlockAligned 设置, 不要手改)
+
+# ---- 对齐分配原语 ----
+# 放在 common 层: MemBlock 的 =destroy 要按 alignment 选对应的释放函数
+
+proc validateAlignment(alignment: int) =
+  if alignment <= 0:
+    raise newException(MemAllocError, "invalid alignment: " & $alignment)
+  if (alignment and (alignment - 1)) != 0:
+    raise newException(MemAllocError, "alignment must be a power of two, got " & $alignment)
+  if alignment < sizeof(pointer):
+    raise newException(MemAllocError, "alignment must be >= " & $sizeof(pointer) & ", got " & $alignment)
+
+when defined(windows):
+  proc alignedMalloc(size: int, alignment: int): pointer {.
+    cdecl, dynlib: "msvcrt", importc: "_aligned_malloc".}
+  proc alignedFree(p: pointer) {.
+    cdecl, dynlib: "msvcrt", importc: "_aligned_free".}
+
+  proc allocAligned*(size: int, alignment: int = 16): pointer =
+    ## 分配对齐内存 (默认 16 字节, 适合 SIMD); 必须用 freeAligned 释放
+    if size <= 0: raise newException(MemAllocError, "invalid size: " & $size)
+    validateAlignment(alignment)
+    result = alignedMalloc(size, alignment)
+    if result == nil:
+      raise newException(MemAllocError, "aligned alloc failed: " & $size & " bytes (alignment " & $alignment & ")")
+
+  proc freeAligned*(p: pointer) =
+    ## 释放 allocAligned 分配的内存 (nil 安全)
+    if p != nil: alignedFree(p)
+
+elif defined(posix):
+  proc cPosixMemalign(memptr: ptr pointer, alignment: int, size: int): cint {.
+    importc: "posix_memalign", header: "<stdlib.h>".}
+  proc cFree(p: pointer) {.
+    importc: "free", header: "<stdlib.h>".}
+
+  proc allocAligned*(size: int, alignment: int = 16): pointer =
+    if size <= 0: raise newException(MemAllocError, "invalid size: " & $size)
+    validateAlignment(alignment)
+    var p: pointer = nil
+    if cPosixMemalign(addr p, alignment, size) != 0:
+      raise newException(MemAllocError, "posix_memalign failed: " & $size & " bytes (alignment " & $alignment & ")")
+    result = p
+
+  proc freeAligned*(p: pointer) =
+    if p != nil: cFree(p)
+
+else:
+  proc allocAligned*(size: int, alignment: int = 16): pointer =
+    if size <= 0: raise newException(MemAllocError, "invalid size: " & $size)
+    validateAlignment(alignment)
+    result = alloc(size)
+    if result == nil: raise newException(MemAllocError, "alloc failed: " & $size & " bytes")
+
+  proc freeAligned*(p: pointer) =
+    if p != nil: dealloc(p)
+
+proc allocAlignedZeroed*(size: int, alignment: int = 16): pointer =
+  ## 分配对齐且清零的内存
+  result = allocAligned(size, alignment)
+  zeroMem(result, size)
+
+# ---- MemBlock 生命周期 ----
+
+proc releaseData(mb: var MemBlock) {.inline.} =
+  if mb.data != nil:
+    if mb.alignment > 0: freeAligned(mb.data)
+    else: dealloc(mb.data)
+  mb.data = nil
+  mb.size = 0
+  mb.alignment = 0
 
 proc `=destroy`*(mb: var MemBlock) =
-  if mb.data != nil:
-    dealloc(mb.data)
-    mb.data = nil
-    mb.size = 0
+  releaseData(mb)
 
 proc `=wasMoved`*(mb: var MemBlock) =
   mb.data = nil
   mb.size = 0
+  mb.alignment = 0
 
 proc `=copy`*(dst: var MemBlock, src: MemBlock) =
+  ## 深拷贝; 拷贝结果是普通内存块 (不保留对齐属性)
   if dst.data == src.data: return
-  if dst.data != nil:
-    dealloc(dst.data)
-  dst.size = src.size
+  releaseData(dst)
   if src.data != nil and src.size > 0:
     dst.data = alloc(src.size)
+    dst.size = src.size
     copyMem(dst.data, src.data, src.size)
-  else:
-    dst.data = nil
 
 proc dup*(mb: MemBlock): MemBlock =
-  result.size = mb.size
+  ## 深拷贝; 结果是普通内存块 (不保留对齐属性)
   if mb.data != nil and mb.size > 0:
     result.data = alloc(mb.size)
+    result.size = mb.size
     copyMem(result.data, mb.data, mb.size)
 
 var systemEndian* = Endianness.LittleEndian
@@ -66,6 +135,14 @@ proc `$`*(mb: MemBlock): string =
 proc isFreed*(mb: MemBlock): bool {.inline.} =
   mb.data == nil
 
+proc checkRange*(mb: MemBlock, offset, need: int) {.inline.} =
+  ## 校验 MemBlock 访问区间 [offset, offset+need) 是否落在块内
+  if mb.data == nil:
+    raise newException(MemAccessError, "MemBlock is freed")
+  if offset < 0 or need < 0 or offset > mb.size - need:
+    raise newException(MemAccessError,
+      "out of bounds: offset=" & $offset & " need=" & $need & " size=" & $mb.size)
+
 # ---- Unchecked 访问器 (跳过边界检查, 性能关键路径使用) ----
 
 proc getUnchecked*(mb: MemBlock, index: int): byte {.inline.} =
@@ -76,12 +153,13 @@ proc putUnchecked*(mb: var MemBlock, index: int, value: byte) {.inline.} =
   ## 无边界检查的字节写入 (调用者需确保 index 合法)
   cast[ptr UncheckedArray[byte]](mb.data)[index] = value
 
-# =sink hook: 移动语义 (避免不必要的拷贝)
+# =sink hook: 移动语义 (避免不必要的拷贝, 连同对齐属性一起接管)
 proc `=sink`*(dst: var MemBlock, src: MemBlock) =
-  if dst.data != nil and dst.data != src.data:
-    dealloc(dst.data)
+  if dst.data == src.data: return
+  releaseData(dst)
   dst.data = src.data
   dst.size = src.size
+  dst.alignment = src.alignment
 
 # ---- 字节序交换工具 ----
 
@@ -138,7 +216,7 @@ type
 proc slice*(mb: MemBlock, start: int, length: int): MemSlice =
   ## 创建 MemBlock 的切片视图
   if mb.data == nil: raise newException(MemAccessError, "MemBlock is freed")
-  if start < 0 or length < 0 or start + length > mb.size:
+  if start < 0 or length < 0 or start > mb.size - length:
     raise newException(MemAccessError, "slice out of bounds: " & $start & "+" & $length & " > " & $mb.size)
   MemSlice(data: cast[pointer](cast[uint](mb.data) + uint(start)), size: length)
 

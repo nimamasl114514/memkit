@@ -1,7 +1,7 @@
 # membit.nim - 位级内存操作
 #
 # 在任意位位置读取/写入位 (bit) 和位域 (bitfield)
-# 支持读取 1-64 位的无符号值, 跨字节边界
+# 支持读取 1-64 位的无符号值, 跨字节边界 (最多跨 9 字节)
 #
 # 用法:
 #   writeBits(mem.data, 0, 10, 0x3FF)  # 在 bit 0 处写入 10 位值
@@ -11,28 +11,37 @@
 #   echo readBit(mem.data, 23)  # 读取 bit 23
 
 import memkit/common
-import memkit/reader
-import memkit/writer
+
+template checkBitArgs(bitOffset, bitCount: int) =
+  if bitCount <= 0 or bitCount > 64:
+    raise newException(ValueError, "bitCount must be 1..64, got " & $bitCount)
+  if bitOffset < 0:
+    raise newException(MemAccessError, "bit offset out of bounds: " & $bitOffset)
+
+template spanBytes(bitOffset, bitCount: int): int =
+  ## 覆盖 bitCount 位需要的字节数 (bitOffset 任意)
+  ((bitOffset and 7) + bitCount + 7) shr 3
 
 # ---- 单位读写 ----
 
 proc readBit*(address: pointer, bitOffset: int): uint8 {.inline.} =
   ## 读取单个位 (0 或 1)
   if address == nil: raise newException(MemAccessError, "address is nil")
+  if bitOffset < 0: raise newException(MemAccessError, "bit offset out of bounds: " & $bitOffset)
   let byteIdx = bitOffset shr 3   # bitOffset div 8
   let bitIdx = bitOffset and 7    # bitOffset mod 8
   let p = cast[ptr UncheckedArray[byte]](address)
   (p[byteIdx] shr bitIdx) and 1
 
 proc readBit*(mb: MemBlock, bitOffset: int): uint8 {.inline.} =
-  if mb.data == nil: raise newException(MemAccessError, "MemBlock is freed")
-  if bitOffset < 0 or (bitOffset shr 3) >= mb.size:
-    raise newException(MemAccessError, "bit offset out of bounds: " & $bitOffset)
+  if bitOffset < 0: raise newException(MemAccessError, "bit offset out of bounds: " & $bitOffset)
+  checkRange(mb, bitOffset shr 3, 1)
   readBit(mb.data, bitOffset)
 
 proc writeBit*(address: pointer, bitOffset: int, value: uint8) {.inline.} =
   ## 写入单个位 (0 或 1)
   if address == nil: raise newException(MemAccessError, "address is nil")
+  if bitOffset < 0: raise newException(MemAccessError, "bit offset out of bounds: " & $bitOffset)
   let byteIdx = bitOffset shr 3
   let bitIdx = bitOffset and 7
   let p = cast[ptr UncheckedArray[byte]](address)
@@ -42,9 +51,8 @@ proc writeBit*(address: pointer, bitOffset: int, value: uint8) {.inline.} =
     p[byteIdx] = p[byteIdx] and not (byte(1) shl bitIdx)
 
 proc writeBit*(mb: var MemBlock, bitOffset: int, value: uint8) {.inline.} =
-  if mb.data == nil: raise newException(MemAccessError, "MemBlock is freed")
-  if bitOffset < 0 or (bitOffset shr 3) >= mb.size:
-    raise newException(MemAccessError, "bit offset out of bounds: " & $bitOffset)
+  if bitOffset < 0: raise newException(MemAccessError, "bit offset out of bounds: " & $bitOffset)
+  checkRange(mb, bitOffset shr 3, 1)
   writeBit(mb.data, bitOffset, value)
 
 # ---- 多位读写 ----
@@ -53,69 +61,62 @@ proc readBits*(address: pointer, bitOffset: int, bitCount: int): uint64 =
   ## 读取任意位数的值 (1-64 位), 支持跨字节边界
   ## 返回值的低 bitCount 位为有效数据
   if address == nil: raise newException(MemAccessError, "address is nil")
-  if bitCount <= 0 or bitCount > 64:
-    raise newException(ValueError, "bitCount must be 1..64, got " & $bitCount)
-  if bitCount == 64: return cast[uint64](readUint64(address, bitOffset shr 3)) shr (bitOffset and 7)
-  
+  checkBitArgs(bitOffset, bitCount)
   let p = cast[ptr UncheckedArray[byte]](address)
-  var result64: uint64 = 0
   let startByte = bitOffset shr 3
   let startBit = bitOffset and 7
-  # 需要读取的字节数 (向上取整)
-  let endBit = startBit + bitCount
-  let numBytes = (endBit + 7) shr 3
-  
-  for i in 0 ..< numBytes:
-    result64 = result64 or (uint64(p[startByte + i]) shl (i * 8))
-  
-  result = (result64 shr startBit) and ((uint64(1) shl bitCount) - 1)
+  let numBytes = spanBytes(bitOffset, bitCount)
+  # 低 64 位窗口: 最多 8 字节
+  var acc: uint64 = 0
+  for i in 0 ..< min(numBytes, 8):
+    acc = acc or (uint64(p[startByte + i]) shl (i * 8))
+  result = acc shr startBit
+  if numBytes > 8:
+    # startBit > 0 且 startBit + bitCount > 64: 第 9 字节承载超出 64 位窗口的高位
+    let extraBits = startBit + bitCount - 64
+    let hi = uint64(p[startByte + 8]) and ((uint64(1) shl extraBits) - 1)
+    result = result or (hi shl (64 - startBit))
+  if bitCount < 64:
+    result = result and ((uint64(1) shl bitCount) - 1)
 
 proc readBits*(mb: MemBlock, bitOffset: int, bitCount: int): uint64 {.inline.} =
-  if mb.data == nil: raise newException(MemAccessError, "MemBlock is freed")
-  let endByte = (bitOffset + bitCount + 7) shr 3
-  if bitOffset < 0 or endByte > mb.size:
-    raise newException(MemAccessError, "bit range out of bounds")
+  checkBitArgs(bitOffset, bitCount)
+  checkRange(mb, bitOffset shr 3, spanBytes(bitOffset, bitCount))
   readBits(mb.data, bitOffset, bitCount)
 
 proc writeBits*(address: pointer, bitOffset: int, bitCount: int, value: uint64) =
   ## 写入任意位数的值 (1-64 位), 支持跨字节边界
   ## 只写入 value 的低 bitCount 位, 不影响其他位
   if address == nil: raise newException(MemAccessError, "address is nil")
-  if bitCount <= 0 or bitCount > 64:
-    raise newException(ValueError, "bitCount must be 1..64, got " & $bitCount)
-  if bitCount == 64:
-    writeUint64(address, value, bitOffset shr 3)
-    return
-  
+  checkBitArgs(bitOffset, bitCount)
   let p = cast[ptr UncheckedArray[byte]](address)
   let startByte = bitOffset shr 3
   let startBit = bitOffset and 7
-  let endBit = startBit + bitCount
-  let numBytes = (endBit + 7) shr 3
-  
-  # 构造掩码
-  let mask = (uint64(1) shl bitCount) - 1
-  let valMasked = value and mask
-  
-  # 读取现有字节
-  var existing: uint64 = 0
-  for i in 0 ..< numBytes:
-    existing = existing or (uint64(p[startByte + i]) shl (i * 8))
-  
-  # 清除目标位, 写入新值
-  let shiftedMask = mask shl startBit
-  let shiftedVal = valMasked shl startBit
-  let result64 = (existing and not shiftedMask) or shiftedVal
-  
-  # 写回
-  for i in 0 ..< numBytes:
-    p[startByte + i] = byte((result64 shr (i * 8)) and 0xFF)
+  let numBytes = spanBytes(bitOffset, bitCount)
+  let valueMask = if bitCount == 64: high(uint64) else: (uint64(1) shl bitCount) - 1
+  let v = value and valueMask
+  # 低 64 位窗口 (最多 8 字节) 读-改-写
+  let loBytes = min(numBytes, 8)
+  var acc: uint64 = 0
+  for i in 0 ..< loBytes:
+    acc = acc or (uint64(p[startByte + i]) shl (i * 8))
+  let lowBits = min(bitCount, 64 - startBit)
+  let lowFieldMask = if lowBits == 64: high(uint64) else: (uint64(1) shl lowBits) - 1
+  let shiftedMask = lowFieldMask shl startBit
+  let shiftedVal = (v and lowFieldMask) shl startBit
+  acc = (acc and not shiftedMask) or shiftedVal
+  for i in 0 ..< loBytes:
+    p[startByte + i] = byte((acc shr (i * 8)) and 0xFF)
+  if numBytes > 8:
+    # value 的高位部分落到第 9 字节的低 extraBits 位, 其余位保持不变
+    let extraBits = startBit + bitCount - 64
+    let hiMask = (uint64(1) shl extraBits) - 1
+    let hiVal = (v shr (64 - startBit)) and hiMask
+    p[startByte + 8] = byte((uint64(p[startByte + 8]) and not hiMask) or hiVal)
 
 proc writeBits*(mb: var MemBlock, bitOffset: int, bitCount: int, value: uint64) {.inline.} =
-  if mb.data == nil: raise newException(MemAccessError, "MemBlock is freed")
-  let endByte = (bitOffset + bitCount + 7) shr 3
-  if bitOffset < 0 or endByte > mb.size:
-    raise newException(MemAccessError, "bit range out of bounds")
+  checkBitArgs(bitOffset, bitCount)
+  checkRange(mb, bitOffset shr 3, spanBytes(bitOffset, bitCount))
   writeBits(mb.data, bitOffset, bitCount, value)
 
 # ---- 位域 (BitField) 辅助 ----
@@ -187,7 +188,7 @@ proc countLeadingZeros*(address: pointer, size: int): int =
       result += n
       break
 
-# ---- 位翻转 (简化: 对完整字节用 XOR 0xFF, 首尾部分用掩码) ----
+# ---- 位翻转 (对完整字节用 XOR 0xFF, 首尾部分用掩码) ----
 
 proc flipBits*(address: pointer, size: int, bitOffset: int = 0, bitCount: int = -1) =
   ## 翻转指定范围内的所有位 (0->1, 1->0)
@@ -196,6 +197,8 @@ proc flipBits*(address: pointer, size: int, bitOffset: int = 0, bitCount: int = 
   let p = cast[ptr UncheckedArray[byte]](address)
   let totalBits = size * 8
   let count = if bitCount < 0: totalBits - bitOffset else: bitCount
+  if count < 0:
+    raise newException(ValueError, "bit range out of bounds: bitOffset=" & $bitOffset & " bitCount=" & $bitCount)
   if bitOffset < 0 or bitOffset + count > totalBits:
     raise newException(MemAccessError, "bit range out of bounds")
   if count == 0: return
@@ -215,7 +218,7 @@ proc flipBits*(address: pointer, size: int, bitOffset: int = 0, bitCount: int = 
       p[startByte] = p[startByte] xor byte(0xFF'u8 shl startBitInByte)
     else:
       p[startByte] = p[startByte] xor 0xFF
-    # 中间完整字节批量 XOR (极快)
+    # 中间完整字节批量 XOR
     for i in (startByte + 1) ..< endByte:
       p[i] = p[i] xor 0xFF
     # 尾字节部分翻转

@@ -510,8 +510,7 @@ suite "Reader/Writer Edge Cases":
   test "no null terminator":
     var mem = newMemBlock(8, true)
     writeBytes(mem, @[byte(65), byte(66), byte(67)], 0)
-    let s = readCString(mem)
-    check s.len >= 3
+    check readCString(mem) == "ABC"
 
   test "readString exact":
     var mem = newMemBlock(16, true)
@@ -532,10 +531,8 @@ suite "Reader/Writer Edge Cases":
 
   test "writeCString overflow":
     var mem = newMemBlock(4, true)
-    try:
+    expect(MemAccessError):
       writeCString(mem, "Hello World")
-    except MemAccessError:
-      check true
 
 suite "Scanner Edge Cases":
   test "empty pattern":
@@ -824,6 +821,23 @@ suite "Remote API":
       let results = scanRemoteBytes(p, [])
       check results.len == 0
 
+  test "remote write requires open process":
+    when defined(windows) or defined(linux):
+      var p: Process
+      # 句柄未打开必须是 MemError, 不能是它的子类 MemAccessError
+      var errKind = ""
+      try:
+        writeRemoteOf[int32](p, cast[pointer](0x1000), 1'i32)
+      except MemAccessError:
+        errKind = "access"
+      except MemError:
+        errKind = "not-opened"
+      check errKind == "not-opened"
+      expect(MemError):
+        writeRemoteInt32(p, cast[pointer](0x1000), 1'i32)
+      expect(MemError):
+        discard readRemote(p, cast[pointer](0x1000), 4)
+
 suite "Protection Edge Cases":
   test "double setProtection":
     var mem = newMemBlock(4096)
@@ -1008,8 +1022,40 @@ suite "Aligned Allocator":
     check (cast[uint](mb.data) mod 16) == 0
     mb[0] = 0x42
     check mb[0] == 0x42
-    freeAligned(mb.data)
-    mb.data = nil  # prevent =destroy double-free
+    # 不需要手动 freeAligned: =destroy 按 alignment 自动走 freeAligned
+
+  test "invalid alignment rejected":
+    expect(MemAllocError):
+      discard allocAligned(64, 24)
+    expect(MemAllocError):
+      discard allocAligned(64, 0)
+
+  test "aligned MemBlock frees on scope exit":
+    proc makeAndUse(): byte =
+      var mb = newMemBlockAligned(128, 32, true)
+      check (cast[uint](mb.data) mod 32) == 0
+      mb[0] = 0x42'u8
+      result = mb[0]
+    check makeAndUse() == 0x42
+
+  test "resizeMemBlock keeps alignment":
+    var mb = newMemBlockAligned(32, 32, true)
+    for i in 0 ..< 32: mb[i] = byte(i)
+    resizeMemBlock(mb, 64, true)
+    check mb.size == 64
+    check (cast[uint](mb.data) mod 32) == 0
+    for i in 0 ..< 32:
+      check mb[i] == byte(i)
+    for i in 32 ..< 64:
+      check mb[i] == 0
+
+  test "dup of aligned block is independent":
+    var mb = newMemBlockAligned(32, 16, true)
+    mb[0] = 7'u8
+    var copy = mb.dup()
+    copy[0] = 9'u8
+    check mb[0] == 7'u8
+    check copy[0] == 9'u8
 
   test "resizeMemBlock grow":
     var mb = newMemBlock(32, true)
@@ -1372,4 +1418,261 @@ suite "MemBlock =sink":
 
 suite "Version":
   test "version bumped":
-    check MemkitVersion == "3.2.0"
+    check MemkitVersion == "3.2.1"
+
+suite "BitOps - 64-bit boundary":
+  test "readBits 64-bit unaligned":
+    var mem = newMemBlock(16, true)
+    for i, b in [0x11'u8, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA]:
+      mem[i] = b
+    check readBits(mem, 0, 64) == 0x8877665544332211'u64
+    check readBits(mem, 4, 64) == 0x9887766554433221'u64
+    check readBits(mem, 7, 64) == 0x3310EECCAA886644'u64
+    check readBits(mem, 5, 60) == 0x0C43BB32AA219910'u64
+    check readBits(mem, 7, 58) == 0x0310EECCAA886644'u64
+    check readBits(mem, 3, 63) == 0x310EECCAA8866442'u64
+
+  test "writeBits 64-bit unaligned":
+    var mem = newMemBlock(12, true)
+    writeBits(mem, 4, 64, 0xF123456789ABCDEF'u64)
+    let expected = [0xF0'u8, 0xDE, 0xBC, 0x9A, 0x78, 0x56, 0x34, 0x12, 0x0F, 0x00, 0x00, 0x00]
+    for i in 0 ..< 12:
+      check mem[i] == expected[i]
+    check readBits(mem, 4, 64) == 0xF123456789ABCDEF'u64
+
+  test "writeBits 60-bit preserves neighbors":
+    var mem = newMemBlock(12)
+    for i in 0 ..< 12: mem[i] = 0xFF
+    writeBits(mem, 5, 60, 0x07EDCBA987654321'u64)
+    let expected = [0x3F'u8, 0x64, 0xA8, 0xEC, 0x30, 0x75, 0xB9, 0xFD, 0xFE, 0xFF, 0xFF, 0xFF]
+    for i in 0 ..< 12:
+      check mem[i] == expected[i]
+    check readBits(mem, 5, 60) == 0x7EDCBA987654321'u64
+
+  test "bit range out of bounds":
+    var mem = newMemBlock(8, true)
+    expect(MemAccessError):
+      discard readBits(mem, 4, 64)   # 需要 9 字节, 块只有 8 字节
+    expect(MemAccessError):
+      writeBits(mem, 4, 64, 0'u64)
+    expect(ValueError):
+      discard readBits(mem, 0, 0)
+    expect(ValueError):
+      discard readBits(mem, 0, 65)
+    expect(MemAccessError):
+      discard readBits(mem, -1, 8)
+
+suite "Bounds Checks":
+  test "negative read offset rejected":
+    var mem = newMemBlock(16, true)
+    expect(MemAccessError):
+      discard readInt32(mem, -2)
+    expect(MemAccessError):
+      discard readUint64(mem, -8)
+    expect(MemAccessError):
+      discard readBytes(mem, 4, -1)
+    expect(MemAccessError):
+      discard readString(mem, 4, -1)
+    expect(MemAccessError):
+      discard readOf[int16](mem, -1)
+    expect(MemAccessError):
+      discard readInt32BE(mem, -2)
+    expect(MemAccessError):
+      discard readArray[int32](mem, 1, -4)
+
+  test "negative write offset rejected":
+    var mem = newMemBlock(16, true)
+    expect(MemAccessError):
+      writeInt32(mem, 1'i32, -2)
+    expect(MemAccessError):
+      writeBytes(mem, @[1'u8], -1)
+    expect(MemAccessError):
+      fill(mem, 4, 0'u8, -1)
+    expect(MemAccessError):
+      writeCString(mem, "A", -1)
+    expect(MemAccessError):
+      setData(mem, @[1'u8], -1)
+
+  test "readCString stays inside block":
+    # 64 字节全是 'A', 只暴露前 8 字节: 越界读会立刻看到多余的 'A'
+    let buf = allocMem(64)
+    for i in 0 ..< 64: cast[ptr UncheckedArray[byte]](buf)[i] = byte('A')
+    let view = MemBlock(data: buf, size: 8)   # 非拥有视图, 析构负责释放 buf
+    check readCString(view) == "AAAAAAAA"
+
+  test "readWString stays inside block":
+    # 64 字节 = 32 个 UTF-16LE 'B', 只暴露前 8 字节 (4 个字符)
+    let buf = allocMem(64)
+    let p = cast[ptr UncheckedArray[byte]](buf)
+    for k in 0 ..< 32:
+      p[k * 2] = byte('B')
+      p[k * 2 + 1] = 0
+    let view = MemBlock(data: buf, size: 8)
+    check readWString(view) == "BBBB"
+
+  test "hexDump rejects bad bytesPerLine":
+    var mem = newMemBlock(16, true)
+    expect(ValueError):
+      discard hexDump(mem, 16, 0, 0)
+    expect(MemAccessError):
+      discard hexDump(mem, 4, 14)
+    check hexDump(mem, -1, 16) == ""
+
+  test "readArray overflow rejected":
+    var mem = newMemBlock(8, true)
+    expect(MemAccessError):
+      discard readArray[int32](mem, 3)
+    check readArray[int32](mem, 0).len == 0
+
+  test "snapshot negative size rejected":
+    var mem = newMemBlock(16, true)
+    expect(ValueError):
+      discard snapshot(mem.data, -1)
+
+suite "MemStream Bounds":
+  test "readString beyond end raises":
+    var mem = newMemBlock(8, true)
+    var s = memStream(mem)
+    expect(MemAccessError):
+      discard s.readString(100)
+    check s.pos == 0
+    check s.readString(8) == "\0\0\0\0\0\0\0\0"
+
+  test "writeString beyond end raises and leaves memory intact":
+    var mem = newMemBlock(8, true)
+    var s = memStream(mem)
+    expect(MemAccessError):
+      s.writeString("123456789")
+    check s.pos == 0
+    for i in 0 ..< 8:
+      check mem[i] == 0
+
+  test "writeCString needs terminator space":
+    var mem = newMemBlock(8, true)
+    var s = memStream(mem)
+    expect(MemAccessError):
+      s.writeCString("12345678")   # 8 字节 + \0 需要 9 字节
+    check s.pos == 0
+    s.writeCString("1234567")
+    check s.pos == 8
+
+  test "readInto rejects negative size":
+    var mem = newMemBlock(8, true)
+    var s = memStream(mem)
+    var buf: array[4, byte]
+    expect(ValueError):
+      s.readInto(addr buf[0], -1)
+    check s.pos == 0
+
+  test "readCString at end keeps cursor in range":
+    var mem = newMemBlock(8, true)
+    writeBytes(mem, @[byte('A'), byte('B')])
+    var s = memStream(mem)
+    check s.readCString() == "AB"
+    check s.pos == 3
+    s.seek(8)
+    check s.readCString() == ""
+    check s.pos == 8
+
+  test "memStream negative size rejected":
+    var mem = newMemBlock(8, true)
+    expect(ValueError):
+      discard memStream(mem.data, -1)
+
+suite "ScanConfig Validation":
+  test "negative startOffset rejected":
+    var mem = newMemBlock(16, true)
+    expect(ValueError):
+      discard scanBytes(mem, [byte(0)], ScanConfig(startOffset: -1))
+    expect(ValueError):
+      discard scanPattern(mem, "00", ScanConfig(startOffset: -1))
+    expect(ValueError):
+      discard scanMasked(mem, [MaskedByte(value: 0, mask: 0xFF)], ScanConfig(startOffset: -1))
+
+  test "scanValue with type larger than 64 bytes":
+    type Big = object
+      data: array[100, byte]
+    var mem = newMemBlock(256, true)
+    var v: Big
+    for i in 0 ..< 100: v.data[i] = byte(i + 1)
+    writeArray(mem, v.data, 50)
+    let r = scanValue(mem, v)
+    check r.len == 1
+    check r[0].offset == 50
+    let p = scanFirstValue(mem, v)
+    check cast[uint](p) - cast[uint](mem.data) == 50'u
+
+  test "invalid pattern hex message":
+    expect(ValueError):
+      discard parsePattern("ZZ")
+
+suite "Hook":
+  proc makeCode(bytes: openArray[byte]): pointer =
+    result = allocMem(bytes.len + 16)
+    for i, b in bytes:
+      cast[ptr UncheckedArray[byte]](result)[i] = b
+    discard setProtection(result, bytes.len + 16, mpExecuteReadWrite)
+
+  test "enable/disable/trampoline basic":
+    # target: mov eax, 42; ret
+    let target = makeCode([0xB8'u8, 0x2A, 0, 0, 0, 0xC3])
+    # detour: mov eax, 99; ret
+    let detour = makeCode([0xB8'u8, 0x63, 0, 0, 0, 0xC3])
+    var h = newHook(target, detour)
+    check h.patchSize == 5          # 同一堆内, 5 字节近跳转
+    let trampPtr = h.makeTrampoline()
+    let tramp = cast[proc(): int32 {.cdecl.}](trampPtr)
+    check tramp() == 42
+    check not h.enabled()
+    h.enable()
+    check h.enabled()
+    check cast[proc(): int32 {.cdecl.}](target)() == 99
+    check tramp() == 42
+    h.disable()
+    check not h.enabled()
+    check cast[proc(): int32 {.cdecl.}](target)() == 42
+    freeMem(trampPtr)
+    freeMem(target)
+    freeMem(detour)
+
+  test "trampoline handles instruction crossing patch boundary":
+    # xchg ax, ax (2 字节) + mov eax, 42 (5 字节, 跨过 patchSize=5 边界) + ret
+    let target = makeCode([0x66'u8, 0x90, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3])
+    let detour = makeCode([0xB8'u8, 0x63, 0, 0, 0, 0xC3])
+    var h = newHook(target, detour)
+    check h.patchSize == 5
+    let trampPtr = h.makeTrampoline()
+    let tramp = cast[proc(): int32 {.cdecl.}](trampPtr)
+    check tramp() == 42
+    freeMem(trampPtr)
+    freeMem(target)
+    freeMem(detour)
+
+  test "trampoline relocates RIP-relative with REX prefix":
+    # mov rax, [rip+4] (7 字节) ; ret ; nop padding ; dq 0x1122334455667788
+    let target = makeCode([0x48'u8, 0x8B, 0x05, 0x04, 0x00, 0x00, 0x00, 0xC3,
+                           0xCC, 0xCC, 0xCC,
+                           0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11])
+    let detour = makeCode([0xB8'u8, 0x63, 0, 0, 0, 0xC3])
+    var h = newHook(target, detour)
+    check h.patchSize == 5
+    let trampPtr = h.makeTrampoline()
+    let tramp = cast[proc(): uint64 {.cdecl.}](trampPtr)
+    check tramp() == 0x1122334455667788'u64
+    freeMem(trampPtr)
+    freeMem(target)
+    freeMem(detour)
+
+  test "two-byte opcode 0F EB is not a branch":
+    # por mm0, mm0 (0F EB C0) ; mov eax, 42 ; ret
+    let target = makeCode([0x0F'u8, 0xEB, 0xC0, 0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3])
+    let detour = makeCode([0xB8'u8, 0x63, 0, 0, 0, 0xC3])
+    var h = newHook(target, detour)
+    check h.patchSize == 5
+    let trampPtr = h.makeTrampoline()
+    let tramp = cast[proc(): int32 {.cdecl.}](trampPtr)
+    check tramp() == 42
+    freeMem(trampPtr)
+    freeMem(target)
+    freeMem(detour)
+

@@ -30,7 +30,7 @@ type
     ## 内联钩子
     target*: pointer        ## 目标函数地址
     detour*: pointer        ## 重定向函数地址
-    original*: seq[byte]    ## 原始字节 (用于恢复)
+    original*: seq[byte]    ## 原始字节 (长度 >= patchSize, 用于恢复与 trampoline 构建)
     patch*: seq[byte]       ## 跳转指令字节
     patchSize*: int         ## 补丁大小 (5 或 14)
 
@@ -42,8 +42,9 @@ when defined(amd64):
   # 否则用 mov rax, addr64; jmp rax (14字节)
 
   proc canShortJmp(src, dst: pointer): bool =
-    let diff = cast[int](dst) - cast[int](src)
-    diff >= -0x7FFFFFFF and diff <= 0x7FFFFFFF
+    # rel32 相对 src+5 计算, 必须落在 int32 范围内
+    let rel = cast[int](dst) - (cast[int](src) + 5)
+    rel >= -0x80000000 and rel <= 0x7FFFFFFF
 
   proc genJmp(src, dst: pointer): seq[byte] =
     if canShortJmp(src, dst):
@@ -96,8 +97,7 @@ else:
 # 限制:
 #   - 不支持 VEX/EVEX 前缀 (C4/C5/62 in 64-bit)
 #   - 不支持三字节操作码前缀 (0F 38 / 0F 3A)
-#   - SIB + mod=0 时不检查 base==5 (假设有 disp32)
-#   - 不处理 0x66 前缀对 0x81 立即数大小的影响
+#   - 解码不了的指令在 makeTrampoline 里报错, 不会静默生成错误跳转
 
 type
   InstInfo = object
@@ -111,10 +111,10 @@ type
 
 proc decodeInst(p: ptr byte, is64bit: bool): InstInfo =
   var pos = 0
+  var has66 = false
   var rex: byte = 0
   var opcode: byte = 0
   var modrm: byte = 0
-  var hasModRM = false
   var displacementSize = 0
   var dispOffset = 0
   var immediateSize = 0
@@ -125,10 +125,12 @@ proc decodeInst(p: ptr byte, is64bit: bool): InstInfo =
 
   let bytes = cast[ptr UncheckedArray[byte]](p)
 
-  # ---- 前缀循环 ----
+  # ---- 前缀 ----
   while true:
     let b = bytes[pos]
-    if b == 0x66 or b == 0x67 or b == 0xF0 or b == 0xF2 or b == 0xF3:
+    if b == 0x66:
+      has66 = true; inc pos
+    elif b == 0x67 or b == 0xF0 or b == 0xF2 or b == 0xF3:
       inc pos
     elif b == 0x26 or b == 0x2E or b == 0x36 or b == 0x3E or
          b == 0x64 or b == 0x65:
@@ -137,13 +139,15 @@ proc decodeInst(p: ptr byte, is64bit: bool): InstInfo =
       rex = b; inc pos
     else: break
 
-  let start = pos
   opcode = bytes[pos]; inc pos
 
   # ---- 两字节操作码 0F xx ----
   let isTwoByte = opcode == 0x0F
   if isTwoByte:
     opcode = bytes[pos]; inc pos
+
+  # 0x66 把 32 位立即数变 16 位; REX.W 把 mov r, imm32 变 imm64
+  let imm32Size = if has66: 2 else: 4
 
   # ---- 判断是否需要 ModR/M 字节 ----
   let needModRM =
@@ -152,9 +156,9 @@ proc decodeInst(p: ptr byte, is64bit: bool): InstInfo =
       case opcode
       of 0x05, 0x06, 0x07, 0x08, 0x09, 0x0B, 0x0E, 0x30, 0x31,
          0x32, 0x33, 0x34, 0x35, 0x37, 0x77, 0xA0, 0xA1, 0xA2,
-         0xA8, 0xA9, 0xAA: false
+         0xA8, 0xA9, 0xAA, 0xC8..0xCF: false   # RDTSC / BSWAP 等
       of 0x80..0x8F: false  # Jcc near (rel32, 无 ModR/M)
-      else: true            # 其余两字节操作码默认需要 ModR/M
+      else: true
     else:
       # 一字节操作码:
       case opcode
@@ -167,73 +171,86 @@ proc decodeInst(p: ptr byte, is64bit: bool): InstInfo =
 
   if needModRM:
     modrm = bytes[pos]; inc pos
-    hasModRM = true
     let modVal = (modrm shr 6) and 3
-    let rm  = modrm and 7
+    let rm = modrm and 7
 
-    # SIB 字节 (rm == 4 且 modVal != 3)
+    # SIB 字节 (rm == 4 且 modVal != 3): mod=0 且 SIB.base=5 时后面还有 disp32
     if modVal != 3 and rm == 4:
-      inc pos  # 跳过 SIB
+      let sib = bytes[pos]; inc pos
+      if modVal == 0 and (sib and 7) == 5:
+        displacementSize = 4
+        dispOffset = pos
+        inc pos, 4
 
-    if is64bit and modVal == 0 and rm == 5:
-      # RIP 相对寻址 [rip + disp32]
-      ripRelative = true
-      dispOffset = pos - start
+    if modVal == 0 and rm == 5:
+      # 64 位是 RIP 相对寻址; 32 位是 disp32 绝对地址
+      ripRelative = is64bit
       displacementSize = 4
+      dispOffset = pos
       inc pos, 4
     elif modVal == 1:
-      # disp8
       displacementSize = 1
-      dispOffset = pos - start
+      dispOffset = pos
       inc pos
-    elif modVal == 2 or (modVal == 0 and rm == 4):
-      # disp32
+    elif modVal == 2:
       displacementSize = 4
-      dispOffset = pos - start
+      dispOffset = pos
       inc pos, 4
     # mod == 3: 寄存器操作数, 无位移
-    # mod == 0 且 rm != 4,5: 无位移 (直接寻址)
 
   # ---- 立即数 ----
   if isTwoByte:
     case opcode
-    of 0x80..0x8F: immediateSize = 4   # Jcc near (rel32)
-    of 0x70, 0x71, 0x72, 0x73,         # MMX 移位 imm8
-       0xA4, 0xAC,                       # SHLD/SHRD imm8
-       0xBA,                             # 位测试 imm8
-       0xC2, 0xC4, 0xC5, 0xC6:          # CMPPS/PINSRW/PEXTRW/SHUFPS imm8
+    of 0x80..0x8F: immediateSize = imm32Size  # Jcc near (rel32/rel16)
+    of 0x70..0x73, 0xA4, 0xAC, 0xBA, 0xC2, 0xC4, 0xC5, 0xC6:
       immediateSize = 1
     else: discard
   else:
     case opcode
-    of 0x68: immediateSize = 4              # PUSH imm32
-    of 0x6A: immediateSize = 1              # PUSH imm8
-    of 0x69: immediateSize = 4              # IMUL r, r/m, imm32
-    of 0x6B: immediateSize = 1              # IMUL r, r/m, imm8
-    of 0x70..0x7F: immediateSize = 1        # Jcc short (rel8)
-    of 0x80, 0x82, 0x83: immediateSize = 1  # Grp1 r/m, imm8
-    of 0x81: immediateSize = 4              # Grp1 r/m, imm32
-    of 0x04, 0x0C, 0x14, 0x1C, 0x24, 0x2C, 0x34, 0x3C: immediateSize = 1  # AL, imm8
-    of 0x05, 0x0D, 0x15, 0x1D, 0x25, 0x2D, 0x35, 0x3D: immediateSize = 4  # EAX, imm32
-    of 0xE8, 0xE9: immediateSize = 4        # CALL/JMP near (rel32)
-    of 0xEB: immediateSize = 1             # JMP short (rel8)
+    of 0x04, 0x0C, 0x14, 0x1C, 0x24, 0x2C, 0x34, 0x3C,
+       0x6A, 0x6B, 0x80, 0x82, 0x83, 0xA8, 0xB0..0xB7, 0xC6, 0xCD,
+       0xE4..0xE7:
+      immediateSize = 1
+    of 0x05, 0x0D, 0x15, 0x1D, 0x25, 0x2D, 0x35, 0x3D,
+       0x68, 0x69, 0x81, 0xA9, 0xC7:
+      immediateSize = imm32Size
+    of 0xB8..0xBF:
+      immediateSize = if is64bit and (rex and 0x08) != 0: 8 else: imm32Size
+    of 0xA0..0xA3:
+      immediateSize = if is64bit: 8 else: 4
+    of 0xC2, 0xCA:
+      immediateSize = 2
+    of 0xC8:
+      immediateSize = 3   # enter imm16, imm8
+    of 0x70..0x7F, 0xEB, 0xE0..0xE3:
+      immediateSize = 1
+    of 0xE8, 0xE9:
+      immediateSize = 4
+    of 0xF6:
+      immediateSize = if ((modrm shr 3) and 7) <= 1: 1 else: 0
+    of 0xF7:
+      immediateSize = if ((modrm shr 3) and 7) <= 1: imm32Size else: 0
     else: discard
 
+  let immOffset = pos
   inc pos, immediateSize
 
-  # ---- 分支检测 ----
-  if opcode == 0xE8 or opcode == 0xE9:           # CALL / JMP near (rel32)
-    isBranch = true; branchSize = 4
-    branchOffset = pos - immediateSize - start
-  elif opcode == 0xEB:                            # JMP short (rel8)
-    isBranch = true; branchSize = 1
-    branchOffset = pos - immediateSize - start
-  elif (not isTwoByte) and (opcode and 0xF0) == 0x70:  # Jcc short (rel8)
-    isBranch = true; branchSize = 1
-    branchOffset = pos - immediateSize - start
-  elif isTwoByte and (opcode and 0xF0) == 0x80:  # Jcc near (rel32)
-    isBranch = true; branchSize = 4
-    branchOffset = pos - immediateSize - start
+  # ---- 分支检测 (相对位移; 偏移相对指令起点, 含前缀) ----
+  if isTwoByte:
+    if (opcode and 0xF0) == 0x80:        # Jcc near
+      isBranch = true
+      branchSize = imm32Size
+      branchOffset = immOffset
+  else:
+    if opcode == 0xE8 or opcode == 0xE9:  # CALL / JMP near (rel32)
+      isBranch = true
+      branchSize = 4
+      branchOffset = immOffset
+    elif opcode == 0xEB or (opcode and 0xF0) == 0x70 or
+         (opcode >= 0xE0 and opcode <= 0xE3):   # JMP short / Jcc short / loop
+      isBranch = true
+      branchSize = 1
+      branchOffset = immOffset
 
   result.len = pos
   result.isRipRelative = ripRelative
@@ -245,16 +262,19 @@ proc decodeInst(p: ptr byte, is64bit: bool): InstInfo =
 
 # ----------------------------- Hook 基本操作 -----------------------------
 
+const
+  MaxInstLen = 15   ## x86/x64 单条指令最大字节数
+
 proc newHook*(target, detour: pointer): Hook =
   ## 创建内联钩子 (不立即启用)
-  ## 保存原始字节用于后续恢复和 trampoline 构建
+  ## 多存 MaxInstLen 字节: 被覆盖的指令可能跨过 patchSize 边界, trampoline 需要完整指令
   if target == nil or detour == nil:
     raise newException(MemError, "target and detour must not be nil")
   result.target = target
   result.detour = detour
   result.patch = genJmp(target, detour)
-  result.original = readBytes(target, result.patch.len)
   result.patchSize = result.patch.len
+  result.original = readBytes(target, result.patchSize + MaxInstLen)
 
 proc enable*(h: var Hook) =
   ## 启用钩子 (写入跳转指令)
@@ -262,9 +282,11 @@ proc enable*(h: var Hook) =
     writeBytes(h.target, h.patch)
 
 proc disable*(h: var Hook) =
-  ## 禁用钩子 (恢复原始字节)
+  ## 禁用钩子 (只恢复被 patch 覆盖的 patchSize 字节, 不碰后面的指令)
+  if h.original.len < h.patchSize:
+    raise newException(MemError, "no original bytes saved")
   withProtection(h.target, h.patchSize, mpExecuteReadWrite):
-    writeBytes(h.target, h.original)
+    writeBytes(h.target, h.original.toOpenArray(0, h.patchSize - 1))
 
 proc enabled*(h: Hook): bool =
   ## 检查钩子是否启用
@@ -334,6 +356,8 @@ proc makeTrampoline*(h: Hook): pointer =
 
     # 相对分支重定位
     if info.isBranch:
+      if info.branchSize == 2:
+        raise newException(MemError, "rel16 branch not supported at offset " & $offs)
       let branchAddrOrig = origBase + uint(offs + info.branchOffset)
       let branchAddrNew  = trampBase + uint(offs + info.branchOffset)
       # 读取原始分支位移, 计算绝对目标地址

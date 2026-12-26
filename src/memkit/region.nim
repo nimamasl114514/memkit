@@ -31,9 +31,11 @@ when defined(windows):
     stdcall, dynlib: "kernel32", importc: "VirtualQuery".}
 
   template protToFlags(prot: uint32, r, w, x: untyped) =
-    r = (prot and (0x02'u32 or 0x20'u32 or 0x40'u32)) != 0
-    w = (prot and (0x04'u32 or 0x40'u32)) != 0
-    x = (prot and (0x10'u32 or 0x20'u32 or 0x40'u32)) != 0
+    # PAGE_GUARD (0x100) 页访问会抛异常, 不算可读
+    let guardPage = (prot and 0x100'u32) != 0
+    r = (not guardPage) and (prot and (0x02'u32 or 0x20'u32 or 0x40'u32)) != 0
+    w = (not guardPage) and (prot and (0x04'u32 or 0x40'u32)) != 0
+    x = (not guardPage) and (prot and (0x10'u32 or 0x20'u32 or 0x40'u32)) != 0
 
 elif defined(posix):
   import std/strutils

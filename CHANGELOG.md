@@ -1,5 +1,66 @@
 # Changelog
 
+## [3.2.1] — 2026-12-26
+
+### Bug fixes
+
+#### Bit operations (`membit.nim`)
+
+- **`readBits` / `writeBits` 64-bit boundary**: when `bitOffset` is not byte-aligned and `(bitOffset and 7) + bitCount > 64` (e.g. `readBits(p, 4, 64)`, `writeBits(p, 5, 60, v)`), the 9th byte was shifted by 64 (lost high bits on read, corrupted neighbours on write). The low 64-bit window and the 9th byte are now handled separately, so any 1-64 bit aligned or unaligned range is exact.
+- Negative `bitOffset` raises `MemAccessError`; `MemBlock` overloads check the real byte span (up to 9 bytes).
+
+#### MemBlock bounds checking (`common.nim`, `reader.nim`, `writer.nim`)
+
+- **Negative offsets bypassed the bounds check**: new `checkRange(mb, offset, need)` validates `offset >= 0`, `need >= 0` and `offset + need <= size`; fixes out-of-bounds reads/writes such as `readInt32(mem, -2)`.
+- **`readCString(mb)` / `readWString(mb)` no longer read past the block**: `maxLen` is clamped to the remaining bytes in the block.
+- `hexDump` raises `ValueError` when `bytesPerLine <= 0` (used to divide by zero) and returns an empty string for `size <= 0`.
+- `compare(a, b, size <= 0)` returns 0; MemBlock overloads of `copyTo`/`moveTo`/`fill`/`zero`/`fillPattern`/`setData` all go through `checkRange`.
+
+#### MemStream (`stream.nim`)
+
+- **`readString` / `writeString` / `writeCString` now check bounds**: overruns raise `MemAccessError` instead of reading/writing out of bounds.
+- `readInto` rejects negative sizes and nil buffers.
+- `readCString` stops the cursor at the end of the stream when no `\0` is found (previously `pos` could become `size + 1`).
+- `memStream(p, size)` rejects negative sizes.
+
+#### Scanner (`scanner.nim`, `external.nim`)
+
+- **Negative `startOffset` raises `ValueError`** (it used to read memory before `base`): `scanBytes` / `scanPattern` / `scanMasked` / `scanRemote*` all call `checkScanConfig`.
+- `scanValue` / `scanFirstValue` use a stack buffer of `sizeof(T)` bytes, fixing stack overrun for types larger than 64 bytes.
+- `parsePattern` reports the offending hex byte in its `ValueError`.
+
+#### Inline hook (`hook.nim`)
+
+- **Instruction decoder fix**: `dispOffset` / `branchOffset` are now relative to the start of the instruction (including prefixes), fixing trampoline relocation of REX-prefixed RIP-relative instructions such as `48 8B 05 ...`.
+- Immediate sizes completed: `B8-BF` (imm64 with REX.W), `A0-A3`, `C6/C7`, `A8/A9`, `F6/F7` (by ModR/M reg), `C2/CA/C8`, `CD`, `E0-E3`, `E4-E7`; `0x66` prefix makes 32-bit immediates 16-bit.
+- Two-byte opcodes `0F E8/E9/EB` are no longer mistaken for relative branches; `0F C8-CF` (BSWAP) no longer consumes a ModR/M byte; SIB with `mod=0, base=5` gets its disp32.
+- `newHook` saves `MaxInstLen` (15) extra bytes, fixing "Instruction decode overrun" when a covered instruction crosses the `patchSize` boundary; `disable` writes back only `patchSize` bytes.
+- `canShortJmp` checks the rel32 range relative to `src + 5`.
+
+#### Aligned memory (`common.nim`, `allocator.nim`)
+
+- **`newMemBlockAligned` destructor**: `MemBlock` now carries an `alignment` field; `=destroy` / `=copy` / `=sink` / `dup` / `free` / `resizeMemBlock` free aligned blocks with `freeAligned` instead of `dealloc`, which corrupted the heap. `resizeMemBlock` supports aligned blocks.
+- `allocAligned` validates that alignment is a power of two and at least `sizeof(pointer)`.
+
+#### Cross-process (`external.nim`)
+
+- Windows: `readRemote` / `writeRemote` / `writeRemoteInt32/64` verify the byte count; `writeRemote*` verify the process handle; `listProcesses` detects `INVALID_HANDLE_VALUE`.
+- Linux: `writeRemoteOf` verifies the process handle.
+
+#### Region (`region.nim`) / Snapshot (`snapshot.nim`)
+
+- Windows `PAGE_GUARD` pages are no longer reported as readable.
+- `snapshot(p, size)` rejects negative sizes.
+
+### Testing
+
+- 213 test cases (was 184), 415 assertions
+- New suites: 64-bit bit operations, bounds checks, MemStream bounds, scan config validation, aligned block lifecycle, inline hook trampolines (basic, instruction crossing patch boundary, REX RIP-relative, two-byte opcode)
+- Rewrote 2 weak assertions (`writeCString overflow` now uses `expect(MemAccessError)`; `no null terminator` compares the exact string)
+- Mutation check: 16/16 mutants killed
+
+---
+
 ## [3.2.0] — 2026-08-05
 
 ### Performance — 零分配优化

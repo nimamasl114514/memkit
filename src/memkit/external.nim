@@ -12,6 +12,7 @@ when defined(windows):
     PROCESS_QUERY_INFORMATION = 0x0400'u32
     TH32CS_SNAPPROCESS = 0x00000002'u32
     MAX_PATH = 260
+    INVALID_HANDLE = cast[pointer](-1)
 
   type
     DWORD = uint32
@@ -71,7 +72,7 @@ when defined(windows):
 
   proc listProcesses*(): seq[Process] =
     let snap = createToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-    if snap == nil: return
+    if snap == nil or snap == INVALID_HANDLE: return
     var pe: ProcessEntry32W
     pe.dwSize = DWORD(sizeof(pe))
     if process32FirstW(snap, addr pe) != 0:
@@ -118,8 +119,8 @@ when defined(windows):
     result = newSeq[byte](size)
     var bytesRead: int = 0
     let addrPtr = cast[pointer](cast[uint](address) + uint(offset))
-    if readProcessMemory(p.handle, addrPtr, result[0].addr, size, addr bytesRead) == 0:
-      raise newException(MemAccessError, fmt"ReadProcessMemory failed: 0x{cast[uint](addrPtr):X}")
+    if readProcessMemory(p.handle, addrPtr, result[0].addr, size, addr bytesRead) == 0 or bytesRead != size:
+      raise newException(MemAccessError, fmt"ReadProcessMemory failed: 0x{cast[uint](addrPtr):X} (read {bytesRead}/{size})")
 
   proc readRemoteInt32*(p: Process, address: pointer, offset: int = 0): int32 =
     let data = readRemote(p, address, 4, offset)
@@ -138,22 +139,24 @@ when defined(windows):
     if data.len == 0: return
     var bytesWritten: int = 0
     let addrPtr = cast[pointer](cast[uint](address) + uint(offset))
-    if writeProcessMemory(p.handle, addrPtr, data[0].unsafeAddr, data.len, addr bytesWritten) == 0:
-      raise newException(MemAccessError, fmt"WriteProcessMemory failed: 0x{cast[uint](addrPtr):X}")
+    if writeProcessMemory(p.handle, addrPtr, data[0].unsafeAddr, data.len, addr bytesWritten) == 0 or bytesWritten != data.len:
+      raise newException(MemAccessError, fmt"WriteProcessMemory failed: 0x{cast[uint](addrPtr):X} (wrote {bytesWritten}/{data.len})")
 
   proc writeRemoteInt32*(p: Process, address: pointer, value: int32, offset: int = 0) =
+    if p.handle == nil: raise newException(MemError, "process not opened")
     var v = value
     var bytesWritten: int = 0
     let addrPtr = cast[pointer](cast[uint](address) + uint(offset))
-    if writeProcessMemory(p.handle, addrPtr, addr v, 4, addr bytesWritten) == 0:
-      raise newException(MemAccessError, fmt"WriteProcessMemory failed: 0x{cast[uint](addrPtr):X}")
+    if writeProcessMemory(p.handle, addrPtr, addr v, 4, addr bytesWritten) == 0 or bytesWritten != 4:
+      raise newException(MemAccessError, fmt"WriteProcessMemory failed: 0x{cast[uint](addrPtr):X} (wrote {bytesWritten}/4)")
 
   proc writeRemoteInt64*(p: Process, address: pointer, value: int64, offset: int = 0) =
+    if p.handle == nil: raise newException(MemError, "process not opened")
     var v = value
     var bytesWritten: int = 0
     let addrPtr = cast[pointer](cast[uint](address) + uint(offset))
-    if writeProcessMemory(p.handle, addrPtr, addr v, 8, addr bytesWritten) == 0:
-      raise newException(MemAccessError, fmt"WriteProcessMemory failed: 0x{cast[uint](addrPtr):X}")
+    if writeProcessMemory(p.handle, addrPtr, addr v, 8, addr bytesWritten) == 0 or bytesWritten != 8:
+      raise newException(MemAccessError, fmt"WriteProcessMemory failed: 0x{cast[uint](addrPtr):X} (wrote {bytesWritten}/8)")
 
   type
     RemoteRegion* = object
@@ -176,6 +179,7 @@ when defined(windows):
   proc scanRemoteValue*[T](p: Process, value: T,
                            config: ScanConfig = defaultScanConfig()): seq[ScanResult] =
     ## 在外部进程中搜索类型值
+    checkScanConfig(config)
     let regions = queryRemoteRegions(p)
     let valueBytes = cast[ptr UncheckedArray[byte]](value.unsafeAddr)
     var pattern: seq[byte] = @[]
@@ -220,11 +224,12 @@ when defined(windows):
 
   proc writeRemoteOf*[T](p: Process, address: pointer, value: T, offset: int = 0) =
     ## 泛型写入远程进程内存
+    if p.handle == nil: raise newException(MemError, "process not opened")
     var v = value
     var bw: int = 0
     let ap = cast[pointer](cast[uint](address) + uint(offset))
-    if writeProcessMemory(p.handle, ap, addr v, sizeof(T), addr bw) == 0:
-      raise newException(MemAccessError, fmt"write failed: 0x{cast[uint](ap):X}")
+    if writeProcessMemory(p.handle, ap, addr v, sizeof(T), addr bw) == 0 or bw != sizeof(T):
+      raise newException(MemAccessError, fmt"write failed: 0x{cast[uint](ap):X} (wrote {bw}/{sizeof(T)})")
 
   proc readRemoteFloat32*(p: Process, a: pointer, off = 0): float32 {.inline.} = readRemoteOf[float32](p, a, off)
   proc readRemoteFloat64*(p: Process, a: pointer, off = 0): float64 {.inline.} = readRemoteOf[float64](p, a, off)
@@ -242,6 +247,7 @@ when defined(windows):
   proc scanRemoteBytes*(p: Process, pattern: openArray[byte],
                       config: ScanConfig = defaultScanConfig()): seq[ScanResult] =
     ## 在远程进程中搜索字节模式
+    checkScanConfig(config)
     if pattern.len == 0: return
     let align = if config.alignment > 0: config.alignment else: 1
     let maxScan = if config.maxResults > 0: config.maxResults else: high(int)
@@ -266,6 +272,7 @@ when defined(windows):
   proc scanRemotePattern*(p: Process, patternStr: string,
                          config: ScanConfig = defaultScanConfig()): seq[ScanResult] =
     ## 在远程进程中搜索通配符模式 ("AA BB ?? CC")
+    checkScanConfig(config)
     let pbs = parsePattern(patternStr)
     if pbs.len == 0: return
     let align = if config.alignment > 0: config.alignment else: 1
@@ -482,6 +489,7 @@ elif defined(linux):
     copyMem(result.addr, data[0].addr, sizeof(T))
 
   proc writeRemoteOf*[T](p: Process, address: pointer, value: T, offset: int = 0) =
+    if p.handle == nil: raise newException(MemError, "process not opened")
     var v = value
     let targetAddr = int64(cast[uint](address) + uint(offset))
     let n = c_pwrite(fd(p), addr(v), sizeof(T), targetAddr)
@@ -508,6 +516,7 @@ elif defined(linux):
 
   proc scanRemoteBytes*(p: Process, pattern: openArray[byte],
                       config: ScanConfig = defaultScanConfig()): seq[ScanResult] =
+    checkScanConfig(config)
     if pattern.len == 0: return
     let align = if config.alignment > 0: config.alignment else: 1
     let maxScan = if config.maxResults > 0: config.maxResults else: high(int)
@@ -531,6 +540,7 @@ elif defined(linux):
 
   proc scanRemotePattern*(p: Process, patternStr: string,
                          config: ScanConfig = defaultScanConfig()): seq[ScanResult] =
+    checkScanConfig(config)
     let pbs = parsePattern(patternStr)
     if pbs.len == 0: return
     let align = if config.alignment > 0: config.alignment else: 1
@@ -555,6 +565,7 @@ elif defined(linux):
 
   proc scanRemoteValue*[T](p: Process, value: T,
                            config: ScanConfig = defaultScanConfig()): seq[ScanResult] =
+    checkScanConfig(config)
     let regions = queryRemoteRegions(p)
     let valueBytes = cast[ptr UncheckedArray[byte]](value.unsafeAddr)
     var pattern: seq[byte] = @[]

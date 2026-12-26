@@ -15,9 +15,10 @@
 - **Endianness** — `readInt32BE`/`readInt32LE`/`writeInt32BE`/`writeInt32LE` etc. for cross-platform binary parsing
 - **Wide strings** — `readWString` for UTF-16LE (Windows API strings)
 - **Offset support** — every read/write function accepts `offset = 0`
+- **Bounds checking** — MemBlock overloads reject negative offsets and overruns with `MemAccessError`; `readCString`/`readWString` stop at the block end; MemStream checks every read/write
 - **MemBlock** — auto-free via `=destroy`, no manual `free()` needed
 - **MemSlice** — non-owning view into a MemBlock's region
-- **Aligned alloc** — `allocAligned`/`newMemBlockAligned` for SIMD (16/32-byte alignment)
+- **Aligned alloc** — `allocAligned`/`newMemBlockAligned` for SIMD (16/32-byte alignment); aligned blocks are freed with `freeAligned` on destroy
 - **Resize** — `resizeMemBlock` to grow/shrink with data preservation
 - **Bit operations** — `readBit`/`writeBit`/`readBits`/`writeBits`/`BitField` for bit-level access
 - **Templates** — `withMem`, `withProtection`, `memCast`, `withHook` for ergonomic RAII
@@ -35,7 +36,7 @@
 - **Cross-platform** — Windows and Linux fully supported; macOS compiles but remote ops raise at runtime
 - **Zero-allocation** — `scanFirst*` series returns `pointer` directly, no `seq` allocation; `scanValue` uses stack buffer
 - **Optimized I/O** — small types use direct pointer dereference instead of `copyMem`; `readCString` pre-scans length before allocating
-- **Tested** — 184 unit tests, 330+ assertions, all passing on Nim 2.2.x
+- **Tested** — 213 unit tests, 415 assertions, all passing on Nim 2.2.x
 
 ### Install
 
@@ -288,7 +289,7 @@ memkit v3.2 introduces zero-allocation patterns for high-frequency scenarios:
 | Optimization | Description |
 |-------------|-------------|
 | **`scanFirst*` zero-alloc** | Returns `pointer` directly, no `seq[ScanResult]` construction |
-| **`scanValue` stack buffer** | Uses 64-byte stack `array` instead of heap `seq` for pattern conversion |
+| **`scanValue` stack buffer** | Uses a stack `array[sizeof(T), byte]` (any T) instead of heap `seq` for pattern conversion |
 | **Direct pointer read/write** | 1/2/4/8-byte types use `cast[ptr T][]` instead of `copyMem` |
 | **`readCString` pre-scan** | Scans length first, then allocates once (avoids per-char `realloc`) |
 | **`hexDump` no `strformat`** | Uses `toHex` + manual `add`, avoids per-byte `fmt` macro overhead |
@@ -317,7 +318,7 @@ memkit/
 │   ├── membit.nim      # bit-level read/write (readBit, writeBits, BitField, flipBits)
 │   └── memkit.nim      # main module
 ├── tests/
-│   └── test_all.nim    # 184 unit tests, 330+ assertions
+│   └── test_all.nim    # 213 unit tests, 415 assertions
 ├── examples/
 │   ├── demo.nim        # basic demo
 │   ├── advanced.nim    # v3.0 features demo
@@ -359,9 +360,10 @@ nim c --os:linux --cpu:amd64 --path:src tests/test_all.nim
 - **字节序支持** — `readInt32BE`/`readInt32LE`/`writeInt32BE`/`writeInt32LE` 等, 用于跨平台二进制解析
 - **宽字符串** — `readWString` 读取 UTF-16LE 字符串 (Windows API 常用)
 - **偏移参数** — 所有读写函数原生支持 `offset = 0`
+- **边界检查** — MemBlock 重载拒绝负偏移与越界 (`MemAccessError`)；`readCString`/`readWString` 读到块尾为止；MemStream 每次读写都查越界
 - **MemBlock** — 通过 `=destroy` 自动释放，无需手动 `free()`
 - **MemSlice** — 非拥有式内存切片, 共享父 MemBlock 的底层内存
-- **对齐分配** — `allocAligned`/`newMemBlockAligned` 支持 16/32 字节对齐 (SIMD 友好)
+- **对齐分配** — `allocAligned`/`newMemBlockAligned` 支持 16/32 字节对齐 (SIMD 友好)；对齐 MemBlock 析构时自动走 `freeAligned`
 - **动态调整** — `resizeMemBlock` 支持扩容/缩容, 保留原有数据
 - **位操作** — `readBit`/`writeBit`/`readBits`/`writeBits`/`BitField` 位级读写
 - **模板** — `withMem`、`withProtection`、`memCast`、`withHook` 实现优雅的 RAII
@@ -379,7 +381,7 @@ nim c --os:linux --cpu:amd64 --path:src tests/test_all.nim
 - **跨平台** — Windows 和 Linux 完整支持；macOS 可编译但远程操作运行时 raise
 - **零分配优化** — `scanFirst*` 系列直接返回 `pointer`，不构造 `seq`；`scanValue` 使用栈缓冲区
 - **I/O 优化** — 小类型使用直接指针解引用替代 `copyMem`；`readCString` 先扫描长度再分配
-- **经过测试** — 184 个单元测试，330+ 个断言，在 Nim 2.2.x 上全部通过
+- **经过测试** — 213 个单元测试，415 个断言，在 Nim 2.2.x 上全部通过
 
 ### 安装
 
@@ -632,7 +634,7 @@ memkit v3.2 引入零分配模式，适用于高频搜索和读取场景:
 | 优化项 | 说明 |
 |--------|------|
 | **`scanFirst*` 零分配** | 直接返回 `pointer`，不构造 `seq[ScanResult]` |
-| **`scanValue` 栈缓冲区** | 使用 64 字节栈 `array` 替代堆 `seq` 进行模式转换 |
+| **`scanValue` 栈缓冲区** | 使用按 `sizeof(T)` 定长的栈 `array` 替代堆 `seq` 进行模式转换 |
 | **直接指针读写** | 1/2/4/8 字节类型使用 `cast[ptr T][]` 替代 `copyMem` |
 | **`readCString` 预扫描** | 先遍历计算长度，再一次性分配 (避免逐字符 `realloc`) |
 | **`hexDump` 移除 `strformat`** | 使用 `toHex` + 手动 `add`，避免每字节 `fmt` 宏开销 |
@@ -661,7 +663,7 @@ memkit/
 │   ├── membit.nim      # 位级读写 (readBit, writeBits, BitField, flipBits)
 │   └── memkit.nim      # 主模块
 ├── tests/
-│   └── test_all.nim    # 184 个单元测试, 330+ 个断言
+│   └── test_all.nim    # 213 个单元测试, 415 个断言
 ├── examples/
 │   ├── demo.nim        # 基础演示
 │   ├── advanced.nim    # v3.0 新功能演示

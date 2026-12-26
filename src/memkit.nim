@@ -5,4 +5,4 @@ import memkit/[common, reader, writer, allocator, scanner, protect, region,
 export common, reader, writer, allocator, scanner, protect, region,
        external, pointer, module, stream, snapshot, hook, membit
 
-const MemkitVersion* = "3.2.0"
+const MemkitVersion* = "3.2.1"

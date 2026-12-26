@@ -16,8 +16,14 @@ type
 proc defaultScanConfig*(): ScanConfig =
   ScanConfig(startOffset: 0, maxResults: 0, alignment: 1)
 
+proc checkScanConfig*(config: ScanConfig) {.inline.} =
+  ## 校验扫描配置 (startOffset 不能为负, 否则会读到 base 之前的内存)
+  if config.startOffset < 0:
+    raise newException(ValueError, "startOffset must be >= 0, got " & $config.startOffset)
+
 proc scanBytes*(base: pointer, size: int, pattern: openArray[byte], config: ScanConfig = defaultScanConfig()): seq[ScanResult] =
   if base == nil: raise newException(MemAccessError, "base is nil")
+  checkScanConfig(config)
   if pattern.len == 0 or size <= 0: return
   let p = cast[ptr UncheckedArray[byte]](base)
   let align = if config.alignment > 0: config.alignment else: 1
@@ -54,11 +60,17 @@ proc parsePattern*(patternStr: string): seq[PatternByte] =
     if hex == "??":
       result.add(PatternByte(value: 0, isWildcard: true))
     else:
-      result.add(PatternByte(value: byte(parseHexInt(hex)), isWildcard: false))
+      var v = 0
+      try:
+        v = parseHexInt(hex)
+      except ValueError:
+        raise newException(ValueError, "invalid hex byte '" & hex & "' in pattern (expected 00..FF or ??)")
+      result.add(PatternByte(value: byte(v), isWildcard: false))
     i += 2
 
 proc scanPattern*(base: pointer, size: int, patternStr: string, config: ScanConfig = defaultScanConfig()): seq[ScanResult] =
   if base == nil: raise newException(MemAccessError, "base is nil")
+  checkScanConfig(config)
   let pattern = parsePattern(patternStr)
   if pattern.len == 0 or size <= 0: return
   let p = cast[ptr UncheckedArray[byte]](base)
@@ -82,12 +94,12 @@ proc scanPattern*(mb: MemBlock, patternStr: string, config: ScanConfig = default
   scanPattern(mb.data, mb.size, patternStr, config)
 
 proc scanValue*[T](base: pointer, size: int, value: T, config: ScanConfig = defaultScanConfig()): seq[ScanResult] =
-  ## 将值转换为字节模式后搜索 (零堆分配: 使用栈缓冲区)
-  var buf: array[64, byte]  # 足够容纳任何 T (最大 64 字节)
+  ## 将值转换为字节模式后搜索 (零堆分配: 栈缓冲区按 sizeof(T) 精确开)
+  var buf: array[sizeof(T), byte]
   let p = cast[ptr UncheckedArray[byte]](value.unsafeAddr)
   for i in 0 ..< sizeof(T):
     buf[i] = p[i]
-  scanBytes(base, size, buf.toOpenArray(0, sizeof(T) - 1), config)
+  scanBytes(base, size, buf, config)
 
 proc scanValue*[T](mb: MemBlock, value: T, config: ScanConfig = defaultScanConfig()): seq[ScanResult] {.inline.} =
   if mb.data == nil: raise newException(MemAccessError, "MemBlock is freed")
@@ -146,11 +158,11 @@ proc scanFirstPattern*(mb: MemBlock, patternStr: string): pointer =
 
 proc scanFirstValue*[T](base: pointer, size: int, value: T): pointer =
   ## 搜索第一个匹配的类型值, 返回地址 (未找到返回 nil)
-  var buf: array[64, byte]
+  var buf: array[sizeof(T), byte]
   let p = cast[ptr UncheckedArray[byte]](value.unsafeAddr)
   for i in 0 ..< sizeof(T):
     buf[i] = p[i]
-  scanFirst(base, size, buf.toOpenArray(0, sizeof(T) - 1))
+  scanFirst(base, size, buf)
 
 proc scanFirstValue*[T](mb: MemBlock, value: T): pointer =
   if mb.data == nil: raise newException(MemAccessError, "MemBlock is freed")
@@ -174,6 +186,7 @@ proc scanMasked*(base: pointer, size: int, pattern: openArray[MaskedByte],
   ## 掩码搜索: 对每个位置检查 (data[i+j] & mask[j]) == (value[j] & mask[j])
   ## mask=0xFF 表示精确匹配, mask=0x00 表示完全通配
   if base == nil: raise newException(MemAccessError, "base is nil")
+  checkScanConfig(config)
   if pattern.len == 0 or size <= 0: return
   let p = cast[ptr UncheckedArray[byte]](base)
   let align = if config.alignment > 0: config.alignment else: 1

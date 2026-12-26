@@ -29,6 +29,7 @@ proc memStream*(mb: MemBlock): MemStream {.inline.} =
 proc memStream*(p: pointer, size: int): MemStream {.inline.} =
   ## 从裸指针创建流
   if p == nil: raise newException(MemAccessError, "nil pointer")
+  if size < 0: raise newException(ValueError, "size must be >= 0, got " & $size)
   MemStream(data: p, size: size, pos: 0)
 
 proc pos*(s: MemStream): int {.inline.} = s.pos
@@ -78,27 +79,36 @@ proc read*(s: var MemStream, T: typedesc): T {.inline.} =
 
 proc readBytes*(s: var MemStream, n: int): seq[byte] {.inline.} =
   ## 读取 n 字节
-  if s.pos + n > s.size:
-    raise newException(MemAccessError, "read overflow at pos=" & $s.pos)
+  if n < 0: raise newException(ValueError, "length must be >= 0, got " & $n)
+  if n == 0: return @[]
+  if n > s.size - s.pos:
+    raise newException(MemAccessError, "read overflow at pos=" & $s.pos & " need=" & $n & " remaining=" & $(s.size - s.pos))
   result = readBytes(s.data, n, s.pos)
   s.pos += n
 
 proc readCString*(s: var MemStream, maxLen = 4096): string {.inline.} =
-  ## 读取 C 字符串 (遇到 \0 停止, 游标跳过 \0)
-  let p = cast[ptr UncheckedArray[byte]](cast[pointer](cast[uint](s.data) + uint(s.pos)))
-  # 先扫描长度, 再一次性分配 (避免逐字符 add 的多次 realloc)
+  ## 读取 C 字符串 (遇到 \0 停止, 游标跳过 \0; 到流尾未遇 \0 时游标停在流尾)
+  let start = s.pos
+  let p = cast[ptr UncheckedArray[byte]](cast[pointer](cast[uint](s.data) + uint(start)))
   var i = 0
-  while i < maxLen and s.pos + i < s.size:
+  var foundNull = false
+  while i < maxLen and start + i < s.size:
     if p[i] == 0:
+      foundNull = true
       break
     inc i
   if i > 0:
     result = newString(i)
     copyMem(result[0].addr, p, i)
-  s.pos += i + 1  # 跳过内容 + \0
+  let advance = i + (if foundNull: 1 else: 0)
+  s.pos = min(start + advance, s.size)
 
 proc readString*(s: var MemStream, n: int): string {.inline.} =
   ## 读取定长字符串
+  if n < 0: raise newException(ValueError, "length must be >= 0, got " & $n)
+  if n == 0: return ""
+  if n > s.size - s.pos:
+    raise newException(MemAccessError, "read overflow at pos=" & $s.pos & " need=" & $n & " remaining=" & $(s.size - s.pos))
   result = readString(s.data, n, s.pos)
   s.pos += n
 
@@ -130,16 +140,21 @@ proc write*[T](s: var MemStream, val: T) {.inline.} =
   s.pos += sizeof(T)
 
 proc writeBytes*(s: var MemStream, data: openArray[byte]) {.inline.} =
-  if s.pos + data.len > s.size:
-    raise newException(MemAccessError, "write overflow at pos=" & $s.pos)
+  if data.len > s.size - s.pos:
+    raise newException(MemAccessError, "write overflow at pos=" & $s.pos & " need=" & $data.len & " remaining=" & $(s.size - s.pos))
   writeBytes(s.data, data, s.pos)
   s.pos += data.len
 
 proc writeCString*(s: var MemStream, str: string) {.inline.} =
+  let need = str.len + 1
+  if need > s.size - s.pos:
+    raise newException(MemAccessError, "write overflow at pos=" & $s.pos & " need=" & $need & " remaining=" & $(s.size - s.pos))
   writeCString(s.data, str, s.pos)
-  s.pos += str.len + 1
+  s.pos += need
 
 proc writeString*(s: var MemStream, str: string) {.inline.} =
+  if str.len > s.size - s.pos:
+    raise newException(MemAccessError, "write overflow at pos=" & $s.pos & " need=" & $str.len & " remaining=" & $(s.size - s.pos))
   writeString(s.data, str, s.pos)
   s.pos += str.len
 
@@ -161,8 +176,8 @@ proc readArray*[T](s: var MemStream, count: int): seq[T] =
   ## 顺序读取 count 个 T 类型元素
   if count <= 0: return @[]
   let sz = sizeof(T) * count
-  if s.pos + sz > s.size:
-    raise newException(MemAccessError, "read overflow at pos=" & $s.pos)
+  if sz < 0 or sz > s.size - s.pos:
+    raise newException(MemAccessError, "read overflow at pos=" & $s.pos & " need=" & $sz & " remaining=" & $(s.size - s.pos))
   result = newSeq[T](count)
   copyMem(result[0].addr, cast[pointer](cast[uint](s.data) + uint(s.pos)), sz)
   s.pos += sz
@@ -171,8 +186,8 @@ proc writeArray*[T](s: var MemStream, data: openArray[T]) =
   ## 顺序写入数组
   if data.len == 0: return
   let sz = sizeof(T) * data.len
-  if s.pos + sz > s.size:
-    raise newException(MemAccessError, "write overflow at pos=" & $s.pos)
+  if sz < 0 or sz > s.size - s.pos:
+    raise newException(MemAccessError, "write overflow at pos=" & $s.pos & " need=" & $sz & " remaining=" & $(s.size - s.pos))
   copyMem(cast[pointer](cast[uint](s.data) + uint(s.pos)), data[0].unsafeAddr, sz)
   s.pos += sz
 
@@ -227,8 +242,11 @@ writeEndianProc(float64, writeFloat64Ex)
 
 proc readInto*(s: var MemStream, buf: pointer, size: int) =
   ## 读取数据到已有缓冲区 (避免分配)
-  if s.pos + size > s.size:
-    raise newException(MemAccessError, "read overflow at pos=" & $s.pos)
+  if buf == nil: raise newException(MemAccessError, "buffer is nil")
+  if size < 0: raise newException(ValueError, "size must be >= 0, got " & $size)
+  if size > s.size - s.pos:
+    raise newException(MemAccessError, "read overflow at pos=" & $s.pos & " need=" & $size & " remaining=" & $(s.size - s.pos))
+  if size == 0: return
   copyMem(buf, cast[pointer](cast[uint](s.data) + uint(s.pos)), size)
   s.pos += size
 

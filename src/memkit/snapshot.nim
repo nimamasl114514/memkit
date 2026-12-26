@@ -39,11 +39,11 @@ proc snapshot*(mb: MemBlock): Snapshot {.inline.} =
 proc snapshot*(p: pointer, size: int): Snapshot {.inline.} =
   ## 拍摄裸内存快照
   if p == nil: raise newException(MemAccessError, "nil pointer")
+  if size < 0: raise newException(ValueError, "size must be >= 0, got " & $size)
   Snapshot(base: p, size: size, data: readBytes(p, size))
 
 proc diff*(old: Snapshot, newSnap: Snapshot): seq[DiffEntry] =
-  ## 比较两个快照, 返回所有变化的字节
-  ## 优化: 用 cmpMem 跳过相同区域, 避免逐字节比较
+  ## 比较两个快照, 返回所有变化的字节 (每个变化的字节一条 DiffEntry)
   if old.size != newSnap.size:
     raise newException(MemError, "size mismatch: " & $old.size & " vs " & $newSnap.size)
   result = newSeqOfCap[DiffEntry](old.size div 4)  # 预估 25% 变化率
